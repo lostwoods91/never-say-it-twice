@@ -9,7 +9,7 @@ A Claude Code plugin that gives Claude a project memory. It keeps what was agree
 From Claude Code:
 
 ```
-/plugin marketplace add loris-demarchi/never-say-it-twice
+/plugin marketplace add lostwoods91/never-say-it-twice
 /plugin install never-say-it-twice@never-say-it-twice
 ```
 

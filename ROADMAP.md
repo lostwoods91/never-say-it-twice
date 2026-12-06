@@ -108,7 +108,10 @@ Every reply in the conversation that builds the plugin gets its own new entry in
 **0b: JSON parsing.**
 - [x] Tier 1 (bash regex) and tier 2 (awk flattener) are built: `solution/lib/json.sh` and `solution/lib/json.awk`.
 - [x] Fixture tests cover quotes and backslashes in Bash commands, multi-line Edit content, Windows paths, non-ASCII text and `\u` escapes, and a field name inside another string (`tests/run.sh`, 126 checks, with fixtures shaped like the payloads the spike logged).
-- [ ] Results match on gawk (default, `--posix`, `--traditional`): yes. mawk and BSD awk: through CI, once the repo is pushed.
+- [x] Results match on every awk. All checks passed in CI (`.github/workflows/tests.yml`) and locally:
+  - Ubuntu, bash 5.3: gawk (default, `--posix`, `--traditional`), mawk, nawk and busybox awk.
+  - macOS, its own `/bin/bash` 3.2.57 and BSD awk 20200816.
+  - Windows, Git Bash with gawk.
 - [x] Timings in Git Bash are recorded, and the fields tier 1 may read are decided.
 - [x] The README install and requirements section is drafted.
 
@@ -266,3 +269,4 @@ In two large Unreal Engine projects, with about 23,000 and 77,000 tracked files 
   - Claude doesn't see HTML comments in instruction files, so the key comment is for the hooks only, and the visible text carries everything Claude needs. Phase 1 first checks where a key comment can go.
   - A rule file created mid-session loads in the same session, so the planned fallback (sending a new rule's text from PostToolUse) is dropped.
   - Blocks use the JSON deny, not exit 2, and every message to Claude is JSON `additionalContext`.
+- **6 Dec, CI.** GitHub Actions runs `tests/run.sh` on Ubuntu, macOS and Windows on every push to main, so bash 3.2, BSD awk and mawk are tested without a Mac at hand.
