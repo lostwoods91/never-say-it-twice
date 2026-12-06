@@ -134,6 +134,86 @@ out=$(printf '{}' | env -u CLAUDE_PLUGIN_ROOT "$BASH" "$tmp/bin/nsit" hook PreTo
 check_eq "fails open without lib/: exit 0" "0" "$rc"; check_eq "fails open without lib/: silent" "" "$out"
 rm -rf "$tmp"
 
+echo "Cue words (lib/hooks.sh)"
+# shellcheck source=../solution/lib/hooks.sh
+. "$sol/lib/hooks.sh"
+cue() { cue_check "$2"; check_eq "cue $1: $2" "$1" "$NSIT_CUE"; }
+cue strong "Let's return Result<T, ParseError> from the parser instead of throwing, the CLI prints unreadable stack traces"
+cue strong "leave src/checkout/ alone until the redesign branch is merged"
+cue strong "in db/migrations never edit an existing migration"
+cue strong "we moved to pnpm"
+cue strong "From now on, run the tests with TZ=UTC"
+cue strong "NEVER EDIT gen/ by hand"
+cue strong $'don\xe2\x80\x99t use yarn here'
+cue strong "Remember that the staging database is read-only"
+cue weak "we must keep the public API stable"
+cue weak "I prefer tabs"
+cue none "let's fix this bug"
+cue none "never mind, use the old one"
+cue none "Release notes go in docs/RELEASE.md"
+cue none "I don't know why the test fails"
+cue none "what does this function do?"
+cue_check "Please never edit gen/ again"; check_eq "cue words" "never edit" "$NSIT_CUE_WORDS"
+
+echo "Hooks (lib/hooks.sh)"
+proj=$(mktemp -d 2>/dev/null || mktemp -d -t nsit)
+git -C "$proj" init -q && git -C "$proj" config user.name "Sam Tester"
+st=$proj/.claude/nsit/state
+hk() { env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$proj" "$BASH" "$sol/bin/nsit" hook "$@"; }
+# pay KEY VALUE ...: a payload with session s-1 and the given string fields (values JSON-escaped).
+pay() {
+  local out='{"session_id":"s-1"'
+  while [ $# -ge 2 ]; do json_escape "$2"; out="$out,\"$1\":\"$REPLY\""; shift 2; done
+  printf '%s}' "$out"
+}
+out=$(printf '{"session_id":"s-1","source":"startup"}' | hk SessionStart)
+check_has "primer: SessionStart JSON" '"hookEventName":"SessionStart"' "$out"
+check_has "primer: who is the git user" "Who: Sam Tester (the git user)" "$out"
+check_has "primer: today" "Today: $(date +%Y-%m-%d)" "$out"
+check_has "primer: where things go" ".claude/rules/nsit-<topic>.md" "$out"
+out=$(pay prompt "what does this do?" | hk UserPromptSubmit)
+check_eq "no cue: no output" "" "$out"
+if [ -d "$st" ]; then bad "no cue: no state folder"; else ok; fi
+out=$(pay prompt "/never-say-it-twice:remember never edit gen/" | hk UserPromptSubmit)
+check_eq "slash command: no nudge" "" "$out"
+out=$(pay prompt "From now on never edit gen/ ZEBRA42" | hk UserPromptSubmit)
+check_has "strong cue: nudge" "never-say-it-twice: this message may state" "$out"
+check_eq "strong cue: turn flag" "strong" "$(cat "$st/s-1.turn")"
+check_eq "state ignores itself in git" "" "$(git -C "$proj" status --porcelain --untracked-files=all)"
+if grep -rq ZEBRA42 "$st"; then bad "state holds no prompt text"; else ok; fi
+out=$(pay hook_event_name Stop | hk Stop --big)
+check_has "backstop: blocks once" '{"decision":"block","reason":"never-say-it-twice:' "$out"
+out=$(pay hook_event_name Stop | hk Stop --big)
+check_eq "backstop: only once per turn" "" "$out"
+pay prompt "From now on never edit gen/" | hk UserPromptSubmit >/dev/null
+out=$(printf '{"session_id":"s-1","stop_hook_active":true}' | hk Stop --big)
+check_eq "backstop: not when stop_hook_active" "" "$out"
+pay prompt "we moved to pnpm" | hk UserPromptSubmit >/dev/null
+printf -- '- Install with `pnpm install`. Why: we moved to pnpm. (Sam Tester, 2026-12-06) <!-- nsit id=pm -->\n' > "$proj/CLAUDE.md"
+out=$(printf '{"session_id":"s-1","tool_name":"Edit","tool_input":{"file_path":"%s/CLAUDE.md"}}' "$proj" | hk PostToolUse --big)
+check_eq "write to CLAUDE.md in the format: no warning" "" "$out"
+check_has "write to CLAUDE.md: noted" "wrote" "$(cat "$st/s-1.turn")"
+out=$(pay hook_event_name Stop | hk Stop --big)
+check_eq "backstop: not after an instruction write" "" "$out"
+pay prompt "we moved to pnpm" | hk UserPromptSubmit >/dev/null
+out=$(printf '{"session_id":"s-1","tool_name":"Write","tool_input":{"file_path":"%s/src/app.ts"}}' "$proj" | hk PostToolUse --big)
+check_eq "write to a source file: ignored" "" "$out"
+check_eq "write to a source file: not noted" "strong" "$(cat "$st/s-1.turn")"
+mkdir -p "$proj/.claude/rules"
+printf -- '---\npaths:\n  - "gen/**"\n---\n- Never edit gen/. (Sam, 2026-12-06) <!-- nsit id=a -->\r\n- Fine. Why: ok. (Sam, 2026-12-06) <!-- nsit id=b -->\n<!-- nsit id=c -->\n- Who missing. Why: x. <!-- nsit id=d -->' > "$proj/.claude/rules/nsit-gen.md"
+out=$(printf '{"session_id":"s-1","tool_name":"Write","tool_input":{"file_path":"%s/.claude/rules/nsit-gen.md"}}' "$proj" | hk PostToolUse --big)
+check_has "format: counts bad lines" "3 kept line(s) in .claude/rules/nsit-gen.md" "$out"
+check_has "format: no Why" 'line 5: no \"Why:\"' "$out"
+check_has "format: comment alone" "line 7: the key comment is on a line of its own" "$out"
+check_has "format: no who/date (last line, no newline)" 'line 8: no \"(who, YYYY-MM-DD)\"' "$out"
+for p in 'C:/Users/dev/proj/CLAUDE.md' '/home/dev/proj/sub/CLAUDE.md' 'C:/p/CLAUDE.local.md' 'C:/p/.claude/rules/nsit-x.md' '/p/AGENTS.md' '/p/.claude/nsit/tasks.md'; do
+  if is_instruction "$p"; then ok; else bad "is an instruction file: $p"; fi
+done
+for p in '/p/src/app.ts' '/p/.claude/nsit/state/x.md' '/p/README.md' '/p/.claude/settings.json'; do
+  if is_instruction "$p"; then bad "is not an instruction file: $p"; else ok; fi
+done
+rm -rf "$proj"
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

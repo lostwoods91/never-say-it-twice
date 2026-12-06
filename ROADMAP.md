@@ -123,20 +123,24 @@ Capture is the biggest risk, so it comes first.
 - each decision phrase with a cue word is captured in at least 4 of 5 runs, in the right file, with "why", who and date;
 - the phrase with no cue word is captured in at least 3 of 5 runs;
 - each control prompt triggers the nudge or the backstop in at most 1 of 5 runs;
-- the two-session check by hand passes;
+- the two-session check passes;
 - the README "how it remembers" section is written.
 
-- [ ] Where a key comment can go, checked with a real Claude: at the end of a rule's line, and on a line of its own under a list item, in `CLAUDE.md` and in a rules file. The format uses a place where Claude Code strips it.
-- [ ] The line format and the key comment are defined.
-- [ ] `remember` skill.
-- [ ] A SessionStart primer: who (git user name), today's date, where things go. The capture test checks that it reaches Claude, which the spike didn't test.
-- [ ] A UserPromptSubmit cue nudge.
-- [ ] A Stop backstop: one block per turn, only if a cue fired and no instruction file was edited.
-- [ ] A capture test: 5–6 phrases, 5 `claude -p` runs each, more only if a result is unclear:
-  - 3–4 decisions said in passing, at least one with no cue word;
-  - 1–2 control prompts with nothing to remember.
+The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from a signed-in shell (`check`, `capture` and `two-session` modes).
+
+- [ ] Where a key comment can go, checked with a real Claude (`check` mode): at the end of a rule's line, and on a line of its own under a list item, in `CLAUDE.md` and in a rules file.
+- [x] The line format and the key comment are defined: `- Rule. Why: reason. (Who, YYYY-MM-DD) <!-- nsit id=slug [until=…] [block=…] -->`, one line per rule, with the key comment at the end of the line, so that hooks can read a rule line by line.
+- [x] `remember` skill (`solution/skills/remember/SKILL.md`): what to keep and what not to (never a secret), look for an existing line first, where each kind of rule goes, the format, examples.
+- [x] A SessionStart primer (`lib/hooks.sh`): who (git user name), today's date, where things go, the format. The `check` mode tests whether it reaches Claude, which the spike didn't test.
+- [x] A UserPromptSubmit cue nudge. Cue words come in two tiers: strong ones ("from now on", "instead of", "we moved to", "never edit") and weak ones ("must", "prefer", "until"). Phrases such as "never mind" don't count.
+- [x] A Stop backstop: once per turn, only after a strong cue, when no instruction file was written.
+- [x] After each write to an instruction file, a check of the kept lines' format: "Why", who and date, and the key comment at the end of the line.
+- [ ] A capture test: 6 phrases, 5 `claude -p` runs each, more only if a result is unclear (`capture` mode, built, waiting for a signed-in run):
+  - 4 decisions said in passing, one with no cue word ("release notes go in docs/RELEASE.md");
+  - 2 control prompts with nothing to remember ("let's fix the failing test", "never mind the date parser idea").
 - [ ] Wording tuned until the "Done when" numbers hold.
-- [ ] Two-session check: say it, restart, see it come back.
+- [ ] Two-session check: say it, start a new session, see it followed (`two-session` mode: session 2 writes a new parser, which must return `Result`).
+- [x] README "How it remembers".
 
 ### Phase 2: a minimal version of the other jobs (Sun–Mon)
 
@@ -146,7 +150,7 @@ Capture is the biggest risk, so it comes first.
 - the README sections "what it writes where" and "warn or block" are written.
 
 - [ ] Secret write gate: deny secrets in any kept file, and warn on prompts that contain a token.
-- [ ] S6 block: `block=edit:<glob>` and `block=bash:<regex>` keys; strike, strike, deny. The user's own prompt gives a one-time pass.
+- [ ] S6 block: `block=edit:<glob>` and `block=bash:<regex>` keys; strike, strike, deny. The user's own prompt gives a one-time pass. `block=edit` applies to changing existing files, not to creating new ones: "never edit an existing migration" still allows a new migration.
 - [ ] S4 failure pairing: record only the head of a failing command. When a different form of the command succeeds, nudge Claude to keep the lesson in `CLAUDE.md`. Retrying the identical command never counts as a fix.
 - [ ] S2 expiry and audit: `until=merged:<branch>` and `until=gone:<path>`. Flag backticked paths and `make` / `npm run` targets in instruction files that no longer exist. Check single paths with the builtin `[ -e ]`. Where a whole file list is needed, write `git ls-files` into a file in `state/` and grep that file, never a pipe (see "Timings"). Never walk the folders.
 - [ ] S3 scope: native `paths:` rules, plus task rules matched by word on the prompt.
@@ -270,3 +274,7 @@ In two large Unreal Engine projects, with about 23,000 and 77,000 tracked files 
   - A rule file created mid-session loads in the same session, so the planned fallback (sending a new rule's text from PostToolUse) is dropped.
   - Blocks use the JSON deny, not exit 2, and every message to Claude is JSON `additionalContext`.
 - **6 Dec, CI.** GitHub Actions runs `tests/run.sh` on Ubuntu, macOS and Windows on every push to main, so bash 3.2, BSD awk and mawk are tested without a Mac at hand.
+- **6 Dec, phase 1 choices.**
+  - Kept rules go in two places for now: the root `CLAUDE.md` section and `.claude/rules/nsit-*.md`. Task rules (`.claude/nsit/tasks.md`) come in phase 2, together with the hook that routes them.
+  - The key comment goes at the end of the rule's line, whatever the `check` run shows: one line per rule keeps the hooks simple. The check only tells whether the keys cost Claude tokens.
+  - The two-session check is scripted (`two-session` mode), not done by hand.

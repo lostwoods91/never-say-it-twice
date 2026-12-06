@@ -10,10 +10,11 @@
 # Fails open: any internal problem ends with exit 0, so the plugin never blocks by accident.
 # Only an intended block exits 2.
 #
-# Phase 0 (spike): it only logs payloads when NSIT_DEBUG_LOG names a folder, and with
-# NSIT_SPIKE=1 it answers a few magic words used to test the hook plumbing (lib/spike.sh).
+# What each hook does is in lib/hooks.sh (on_<Event>).
+# Until hand-in, two test aids remain: NSIT_DEBUG_LOG=<folder> keeps a copy of every payload,
+# and NSIT_SPIKE=1 answers the phase 0 spike's magic words instead (lib/spike.sh).
 
-NSIT_VERSION="0.1.0-phase0"
+NSIT_VERSION="0.2.0-phase1"
 
 # Bytes, not characters: the same regex and awk behaviour on every platform and locale.
 export LC_ALL=C
@@ -28,6 +29,8 @@ fi
 
 # shellcheck source=../lib/json.sh
 . "$NSIT_ROOT/lib/json.sh" 2>/dev/null || exit 0
+# shellcheck source=../lib/hooks.sh
+. "$NSIT_ROOT/lib/hooks.sh" 2>/dev/null || exit 0
 
 # debug_log EVENT: keep a copy of the raw payload, only when NSIT_DEBUG_LOG is set.
 # Off by default, because payloads can hold anything Claude saw. Never point it inside a project.
@@ -46,6 +49,9 @@ hook() {
     . "$NSIT_ROOT/lib/spike.sh" 2>/dev/null && spike_hook "$event"
     return $?
   fi
+  case $event in
+    SessionStart|UserPromptSubmit|PostToolUse|Stop) "on_$event" ;;
+  esac
   return 0
 }
 

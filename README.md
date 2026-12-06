@@ -34,7 +34,30 @@ The plugin makes **no network calls and no model calls of its own**. Its hooks a
 
 ## How it remembers
 
-*Coming in phase 1.*
+When you say something that should still hold next time, even in passing ("let's return `Result` from the parsers instead of throwing, the CLI prints unreadable stack traces"), Claude writes it down in the same turn. It writes into the files Claude Code already loads:
+
+- a rule about one folder goes in `.claude/rules/nsit-<topic>.md`, which loads only when Claude works on files there;
+- anything else goes in a short section of the root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`;
+- a change to an existing instruction ("we moved to pnpm") edits that line in place, so there are never two lines that disagree.
+
+Each kept line says what, why, who and when:
+
+```
+- Parsers return `Result<T, ParseError>` and never throw. Why: the CLI printed unreadable stack traces. (Sam, 2026-12-03) <!-- nsit id=parser-result -->
+```
+
+The comment at the end holds keys for the plugin's hooks, such as `until=merged:redesign` or `block=edit:gen/**`.
+
+Four small pieces get Claude to do it:
+
+1. **At session start**, a short note tells Claude who it is working with (the git user), today's date, where things go, and the format.
+2. **When your message sounds like a decision** ("from now on", "instead of", "we moved to", "never edit…"), a one-line nudge reminds Claude to keep it.
+3. **The `remember` skill** has the details: what to keep and what not to, how to find and change an existing line, examples. It never keeps a secret: given a token, Claude keeps only the name of the variable that holds it.
+4. **A backstop.** If your message clearly sounded like a decision and Claude was about to finish without writing anything, the plugin asks it once to record it, or to finish without comment.
+
+After each write to an instruction file, the plugin checks the format of the kept lines and tells Claude what is missing.
+
+The plugin's per-session flags live in `.claude/nsit/state/`, which git ignores. They hold flags and counts, never your prompts.
 
 ## What it writes, and where
 
@@ -44,5 +67,6 @@ The plugin makes **no network calls and no model calls of its own**. Its hooks a
 
 - `bash tests/run.sh` runs the tests that need no Claude: the JSON readers on every awk found, and the hook dispatcher. GitHub Actions runs them on Linux, macOS (with its own bash 3.2 and awk) and Windows (Git Bash) on every push to main.
 - `bash tests/time-hooks.sh [project]` times the hooks on this machine. Given a project folder, it also times `git ls-files` there.
+- `bash tests/capture/run-capture.sh` measures capture with a real, signed-in Claude in throwaway projects: how often a decision is kept, where, and in the right format; how often the nudge and the backstop fire when there is nothing to keep; and whether a second session follows the first one's decision. It runs about 35 short sessions on your usage (`RUNS`, `ONLY` and `JOBS` make it smaller or faster).
 - `bash tests/spike/run-spike.sh` checks the hook plumbing with a real, signed-in Claude in a throwaway project. It runs two short sessions on your usage.
 - `NSIT_DEBUG_LOG=<folder>` makes the hooks save every raw payload into that folder. Payloads can hold anything Claude saw, so use it only in throwaway projects and delete the folder afterwards.

@@ -1,0 +1,96 @@
+---
+name: remember
+description: Record a lasting project decision, convention, correction, lesson or "never do X" rule in the project's instruction files (CLAUDE.md or .claude/rules/), with why, who and date, so it still holds in later sessions. Use it in the same turn whenever the user states something that should outlive this session, even in passing, or asks you to remember something.
+---
+
+# Remember a decision
+
+The user said something that should still hold in a later session. Keep it now, in this turn, in the files Claude Code loads by itself. Then tell the user in one short line what you kept and where, for example: `Kept in .claude/rules/nsit-parser.md: parsers return Result<T, ParseError>.`
+
+## Keep, or skip
+
+Keep:
+- a decision or convention: "let's return Result from the parsers instead of throwing";
+- a correction to an instruction: "we moved to pnpm";
+- a lesson from a failure: "the tests only pass with TZ=UTC";
+- something that must never happen: "never edit gen/";
+- a rule that ends with an event: "leave src/checkout/ alone until the redesign branch is merged";
+- where things go: "release notes go in docs/RELEASE.md".
+
+Skip:
+- the task itself ("fix this bug"), and details that only matter for this task;
+- what the instructions already say;
+- your own guesses: keep only what the user said or confirmed.
+
+**Never write a secret**: no token, password, API key, private key, or URL with a password in it. If the user gives one and asks you to remember it, don't. Tell them to keep it in an environment variable or a `.env` file that git ignores, and keep only the variable's name: "The staging token is in `$STAGING_TOKEN`."
+
+## First, look for a line on the same topic
+
+Search `CLAUDE.md`, `CLAUDE.local.md` and `.claude/rules/` with Grep. If a line already covers the topic, change that line in place: one topic, one line. Never leave two lines that disagree ("use yarn" and "use pnpm"). Delete a line that no longer holds.
+
+## Where it goes
+
+| The rule is about | Write it in |
+|---|---|
+| One folder or one kind of file (`src/parser/`, `db/migrations/`, `*.sql`) | `.claude/rules/nsit-<topic>.md`, with `paths:` frontmatter. Create the file if it doesn't exist. |
+| The whole project | The root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`. If the section or the file is missing, create it at the end. |
+| An existing instruction that it changes | That line, wherever it is. |
+
+A new rules file:
+
+```markdown
+---
+paths:
+  - "src/parser/**"
+---
+# Parser rules (kept by never-say-it-twice)
+
+- Parsers return `Result<T, ParseError>` and never throw. Why: the CLI printed unreadable stack traces. (Sam, 2026-12-03) <!-- nsit id=parser-result -->
+```
+
+A new section at the end of the root `CLAUDE.md`:
+
+```markdown
+<!-- nsit:begin -->
+## Decisions (kept by never-say-it-twice)
+
+- Run the tests with `TZ=UTC npm test`: they fail in other time zones. Why: date tests compare UTC strings. (Sam, 2026-12-03) <!-- nsit id=tests-tz -->
+<!-- nsit:end -->
+```
+
+## The line format
+
+One line per rule:
+
+```
+- <Rule, as an instruction>. Why: <reason>. (<who>, <YYYY-MM-DD>) <!-- nsit id=<short-slug> -->
+```
+
+- **Rule**: short, specific, imperative. Put paths and commands in backticks.
+- **Why**: the reason the user gave, in a few words. If they gave none, write `Why: not stated.` and ask them for it in one line.
+- **Who and date**: from the never-say-it-twice note at the start of the session (the git user and today's date). When you edit a kept line, update both.
+- **The key comment** goes at the end of the same line. `id` is a short slug, unique in the project. Add these keys when they apply:
+  - `until=merged:<branch>`, `until=gone:<path>` or `until=date:<YYYY-MM-DD>`, for a rule that ends;
+  - `block=edit:<glob>` for files that must never be edited, or `block=bash:<command>` for a command that must never run.
+
+  The plugin's hooks read these keys. Claude Code may hide HTML comments when it loads the file, so the visible text must say everything, conditions included ("until the redesign branch is merged").
+
+## Examples
+
+"Leave src/checkout/ alone until the redesign branch is merged", in `.claude/rules/nsit-checkout.md` with `paths: ["src/checkout/**"]`:
+
+```
+- Don't change anything in `src/checkout/` until the `redesign` branch is merged. Why: the redesign rewrites it. (Sam, 2026-12-03) <!-- nsit id=checkout-freeze until=merged:redesign block=edit:src/checkout/** -->
+```
+
+"We moved to pnpm", where `CLAUDE.md` said "Install with `yarn install`." Edit that line in place:
+
+```
+- Install with `pnpm install`; don't use yarn or npm install. Why: the project moved to pnpm. (Sam, 2026-12-03) <!-- nsit id=package-manager -->
+```
+
+"In db/migrations never edit an existing migration", in `.claude/rules/nsit-migrations.md` with `paths: ["db/migrations/**"]`:
+
+```
+- Never edit an existing migration in `db/migrations/`; add a new one. Why: applied migrations must not change. (Sam, 2026-12-03) <!-- nsit id=migrations-append-only block=edit:db/migrations/** -->
+```
