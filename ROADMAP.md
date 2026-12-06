@@ -103,7 +103,7 @@ Every reply in the conversation that builds the plugin gets its own new entry in
 - [x] Does a rule file created mid-session load in the same session? (Yes, when a matching file is read.)
 - [x] Does Claude see HTML comments in `CLAUDE.md`? (No: they are stripped.)
 - [x] Is the plugin's `bin/` on PATH for the Bash tool? (Yes: `nsit version` works.)
-- [x] How long does one hook call take in Git Bash? (In a large Unreal Engine repo: run `bash tests/time-hooks.sh <project>`.)
+- [x] How long does one hook call take in Git Bash, and how fast is `git ls-files` in a large Unreal Engine repo? (See "Timings".)
 
 **0b: JSON parsing.**
 - [x] Tier 1 (bash regex) and tier 2 (awk flattener) are built: `solution/lib/json.sh` and `solution/lib/json.awk`.
@@ -145,7 +145,7 @@ Capture is the biggest risk, so it comes first.
 - [ ] Secret write gate: deny secrets in any kept file, and warn on prompts that contain a token.
 - [ ] S6 block: `block=edit:<glob>` and `block=bash:<regex>` keys; strike, strike, deny. The user's own prompt gives a one-time pass.
 - [ ] S4 failure pairing: record only the head of a failing command. When a different form of the command succeeds, nudge Claude to keep the lesson in `CLAUDE.md`. Retrying the identical command never counts as a fix.
-- [ ] S2 expiry and audit: `until=merged:<branch>` and `until=gone:<path>`. Flag backticked paths and `make` / `npm run` targets in instruction files that no longer exist. Use `git ls-files` only.
+- [ ] S2 expiry and audit: `until=merged:<branch>` and `until=gone:<path>`. Flag backticked paths and `make` / `npm run` targets in instruction files that no longer exist. Check single paths with the builtin `[ -e ]`. Where a whole file list is needed, write `git ls-files` into a file in `state/` and grep that file, never a pipe (see "Timings"). Never walk the folders.
 - [ ] S3 scope: native `paths:` rules, plus task rules matched by word on the prompt.
 - [ ] S5 clean: in-place edits guided by the skill. After a write, warn about package-manager contradictions and exact duplicates.
 
@@ -186,6 +186,7 @@ Capture is the biggest risk, so it comes first.
   - their two lines in the README.
 - [ ] Re-record or trim the video.
 - [ ] Final README: what it does, how to install it, what it writes and where, and that it makes no network calls.
+- [ ] Rewrite the plugin's description in `.claude-plugin/marketplace.json` and `solution/.claude-plugin/plugin.json`. Both still have the starter kit's "My entry for the Never say it twice challenge.", which `/plugin install` shows.
 - [ ] `./check` passes.
 - [ ] Work log read through.
 - [ ] Pushed.
@@ -230,16 +231,27 @@ Tool events carry `tool_name`, `tool_input` and `tool_use_id`. PostToolUse adds 
 |---|---|
 | Bare `bash` start | 23 ms |
 | A whole hook call that does nothing | 25 ms |
+| A whole hook call with a 220 KB payload, read with `--big` | 46 ms |
 | Reading stdin with the builtin `read` | 0.5 ms for 0.5 KB, but 215 ms for 220 KB: bash reads a pipe one byte at a time |
 | Reading stdin with `$(cat)` | about 19 ms at any size |
 | Tier 1 regex | under 1 ms, even a full scan of a 220 KB payload |
 | Tier 2 awk | about 23 ms to start, plus about 35 ms per 200 KB |
+
+In two large Unreal Engine projects, with about 23,000 and 77,000 tracked files (6.6 MB of file names):
+
+| What | Time |
+|---|---|
+| `git ls-files` into a file | 40–58 ms |
+| `git ls-files` through a pipe into `grep` | 300–1,400 ms: Git Bash pipes are slow for megabytes of output |
+| `grep` on the saved file list | 30 ms |
+| One path checked with the builtin `[ -e ]` | under 1 ms |
 
 **Decisions from these numbers.**
 - **Reading stdin.** Hooks whose payload can be large get `--big` in `hooks.json` and read with `$(cat)`: Edit/Write PreToolUse, every PostToolUse and PostToolUseFailure, and Stop. The others use the builtin `read`.
 - **Which fields tier 1 reads.** Tier 1 reads every string field that occurs once in a payload: `hook_event_name`, `session_id`, `cwd`, `source`, `prompt`, `tool_name`, `file_path`, `command`, `content`, `old_string`, `new_string`, `error`, `last_assistant_message`, `memory_type`, `load_reason`. It also reads the booleans `stop_hook_active` and `is_interrupt`.
 - **When tier 2 runs.** Only for keys that can repeat (for example the `edits[]` array of MultiEdit), or when `\uXXXX` must be decoded. Tier 1 leaves those escapes as they are, which is harmless for paths, commands and secret patterns.
 - **Locale.** Everything runs with `LC_ALL=C`, so regex and awk treat text as bytes in every locale.
+- **File lists.** Hooks never pipe a large output into another process. A single path is checked with `[ -e ]`. A whole file list goes into a file first, and is grepped there.
 
 ## Changes to the plan
 

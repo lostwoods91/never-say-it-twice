@@ -31,6 +31,7 @@ t2() { T2=$(LC_ALL=C $AWKCMD -v want="$2" -f "$sol/lib/json.awk" < "$fx/$1"; pri
 # t2s TEXT PATH: same on a string.
 t2s() { T2=$(printf '%s' "$1" | LC_ALL=C $AWKCMD -v want="$2" -f "$sol/lib/json.awk"; printf x); T2=${T2%x}; }
 
+echo "bash $BASH_VERSION ($BASH)"
 echo "Tier 1 (bash regex)"
 t1 session-start.json hook_event_name; check_eq "t1 session-start event" "SessionStart" "$REPLY"
 t1 session-start.json source;          check_eq "t1 session-start source" "startup" "$REPLY"
@@ -113,7 +114,7 @@ for AWKCMD in "${awk_list[@]}"; do
 done
 
 echo "Dispatcher (bin/nsit)"
-nsit() { env -u CLAUDE_PLUGIN_ROOT bash "$sol/bin/nsit" "$@"; }
+nsit() { env -u CLAUDE_PLUGIN_ROOT "$BASH" "$sol/bin/nsit" "$@"; }
 check_has "version" "nsit " "$(nsit version)"
 out=$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}' | nsit hook PreToolUse 2>&1); rc=$?
 check_eq "plain hook: exit 0" "0" "$rc"; check_eq "plain hook: no output" "" "$out"
@@ -129,7 +130,7 @@ out=$(printf '%s' '{"hook_event_name":"UserPromptSubmit","prompt":"say \"spike-c
 check_eq "spike context JSON" '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Spike context word: PINEAPPLE-42."}}' "$out"
 tmp=$(mktemp -d 2>/dev/null || mktemp -d -t nsit)
 mkdir -p "$tmp/bin" && cp "$sol/bin/nsit" "$tmp/bin/nsit"
-out=$(printf '{}' | env -u CLAUDE_PLUGIN_ROOT bash "$tmp/bin/nsit" hook PreToolUse 2>&1); rc=$?
+out=$(printf '{}' | env -u CLAUDE_PLUGIN_ROOT "$BASH" "$tmp/bin/nsit" hook PreToolUse 2>&1); rc=$?
 check_eq "fails open without lib/: exit 0" "0" "$rc"; check_eq "fails open without lib/: silent" "" "$out"
 rm -rf "$tmp"
 

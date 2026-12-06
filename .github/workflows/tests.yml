@@ -1,0 +1,38 @@
+name: tests
+
+# Runs tests/run.sh, the tests that need no Claude, on the three systems the hooks must work on:
+# Linux (mawk), macOS (the system bash 3.2 and BSD awk) and Windows (Git Bash).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bash: bash
+          - os: macos-latest
+            bash: /bin/bash   # the system bash 3.2, not a newer one from Homebrew
+          - os: windows-latest
+            bash: bash        # Git Bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Show the shell and the awks
+        shell: bash
+        run: |
+          ${{ matrix.bash }} --version | head -n 1
+          for a in awk gawk mawk nawk original-awk busybox; do command -v "$a" || true; done
+          awk --version < /dev/null 2>&1 | head -n 1
+      - name: Run the tests
+        shell: bash
+        run: ${{ matrix.bash }} tests/run.sh

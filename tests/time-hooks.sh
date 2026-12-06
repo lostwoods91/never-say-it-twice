@@ -36,6 +36,7 @@ row() { printf '%-58s %s\n' "$1" "$(ms "$2" "$3")"; }
 bare_bash()      { bash -c :; }
 hook_small()     { bash "$sol/bin/nsit" hook PreToolUse < "$small"; }
 hook_large()     { bash "$sol/bin/nsit" hook PreToolUse < "$large"; }
+hook_large_big() { bash "$sol/bin/nsit" hook PreToolUse --big < "$large"; }
 read_small()     { json_read < "$small"; }
 read_large()     { json_read < "$large"; }
 cat_small()      { NSIT_JSON=$(cat "$small"); }
@@ -50,7 +51,8 @@ printf 'Payloads: small %s bytes, large %s bytes\n\n' "$(wc -c < "$small" | tr -
 echo "Process starts (what Claude Code pays per hook call)"
 row "bash -c : (bare bash start)" 20 bare_bash
 row "nsit hook PreToolUse, small payload (whole hook)" 20 hook_small
-row "nsit hook PreToolUse, large payload (whole hook)" 10 hook_large
+row "nsit hook PreToolUse, large payload, builtin read" 10 hook_large
+row "nsit hook PreToolUse --big, large payload (as hooks.json)" 10 hook_large_big
 echo
 echo "Inside one bash process"
 row "read stdin with builtin read, small" 50 read_small
@@ -68,8 +70,16 @@ row "awk flat maxlen=200, large payload" 5 awk_flat_large
 
 if [ -n "${1:-}" ] && [ -d "$1" ]; then
   echo
-  echo "Project: git ls-files"
-  git_count() { git -C "$1" ls-files | wc -l; }
-  t=$( { time git -C "$1" ls-files > "$tmp/files.txt"; } 2>&1 )
-  printf '%-58s %8.0f ms  (%s files)\n' "git ls-files, once" "$(awk -v t="$t" 'BEGIN{print t*1000}')" "$(wc -l < "$tmp/files.txt" | tr -d ' ')"
+  echo "Project: $1"
+  proj=$1
+  ls_to_file()   { git -C "$proj" ls-files > "$tmp/files.txt"; }
+  ls_to_pipe()   { git -C "$proj" ls-files | grep -c . ; }
+  grep_list()    { grep -c '^Source/' "$tmp/files.txt"; }
+  exists_check() { [ -e "$proj/README.md" ]; }
+  ls_to_file
+  printf '%s\n' "$(wc -l < "$tmp/files.txt" | tr -d ' ') tracked files"
+  row "git ls-files into a file" 3 ls_to_file
+  row "git ls-files through a pipe into grep" 3 ls_to_pipe
+  row "grep on the saved file list" 5 grep_list
+  row "one path checked with the builtin [ -e ]" 50 exists_check
 fi
