@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# nsit: hook dispatcher and helper command of the never-say-it-twice plugin.
+#
+#   bash "${CLAUDE_PLUGIN_ROOT}/bin/nsit" hook <Event> [--big]
+#                                                        called by hooks/hooks.json, payload on stdin;
+#                                                        --big when the payload can be large
+#   nsit version                                         on Claude's PATH through the plugin's bin/
+#
+# Runs on bash 3.2 (macOS), Linux and Git Bash on Windows, with no jq, node or python.
+# Fails open: any internal problem ends with exit 0, so the plugin never blocks by accident.
+# Only an intended block exits 2.
+#
+# Phase 0 (spike): it only logs payloads when NSIT_DEBUG_LOG names a folder, and with
+# NSIT_SPIKE=1 it answers a few magic words used to test the hook plumbing (lib/spike.sh).
+
+NSIT_VERSION="0.1.0-phase0"
+
+# Bytes, not characters: the same regex and awk behaviour on every platform and locale.
+export LC_ALL=C
+
+# Where the plugin lives, without starting a process: bin/.. from the path this script was run by.
+NSIT_ROOT=${CLAUDE_PLUGIN_ROOT:-}
+if [ -z "$NSIT_ROOT" ]; then
+  NSIT_ROOT=${BASH_SOURCE[0]%/*}
+  [ "$NSIT_ROOT" = "${BASH_SOURCE[0]}" ] && NSIT_ROOT=.
+  NSIT_ROOT=$NSIT_ROOT/..
+fi
+
+# shellcheck source=../lib/json.sh
+. "$NSIT_ROOT/lib/json.sh" 2>/dev/null || exit 0
+
+# debug_log EVENT: keep a copy of the raw payload, only when NSIT_DEBUG_LOG is set.
+# Off by default, because payloads can hold anything Claude saw. Never point it inside a project.
+debug_log() {
+  [ -n "${NSIT_DEBUG_LOG:-}" ] && [ -d "$NSIT_DEBUG_LOG" ] || return 0
+  printf '%s' "$NSIT_JSON" > "$NSIT_DEBUG_LOG/$(date +%s)-$$-$RANDOM-$1.json" 2>/dev/null
+  return 0
+}
+
+hook() {
+  local event=$1
+  if [ "${2:-}" = --big ]; then json_read big; else json_read; fi
+  debug_log "$event"
+  if [ "${NSIT_SPIKE:-}" = 1 ]; then
+    # shellcheck source=../lib/spike.sh
+    . "$NSIT_ROOT/lib/spike.sh" 2>/dev/null && spike_hook "$event"
+    return $?
+  fi
+  return 0
+}
+
+main() {
+  case ${1:-} in
+    hook) hook "${2:-}" "${3:-}" ;;
+    version|--version) printf 'nsit %s\n' "$NSIT_VERSION" ;;
+    *) printf 'usage: nsit hook <Event> | nsit version\n' >&2 ;;
+  esac
+}
+
+main "$@"
+[ $? -eq 2 ] && exit 2
+exit 0

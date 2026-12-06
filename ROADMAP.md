@@ -1,0 +1,256 @@
+# Roadmap
+
+The plan for this plugin: the design we chose, and the phases to build it, each with a "Done when". We tick the boxes as we go. Each phase ends with a stop, so the work can be tested before the next one starts.
+
+Deadline: Wed 9 Dec 2026, 09:00 CET.
+
+## The design: native files, plus hooks that nudge, check and block
+
+We compared three designs, each against the same six scenarios:
+- **A.** Claude writes into the files Claude Code already loads.
+- **B.** A rule store of the plugin's own, read by a hook engine.
+- **C.** A second model reads the transcript and keeps the memory.
+
+We picked A, plus the best parts of B and C:
+
+- **Memory is ordinary instruction files that Claude Code loads natively.** The root `CLAUDE.md` gets a short managed section, and folder rules go in `.claude/rules/nsit-*.md` with `paths:` frontmatter. If every hook failed, the memory would still load.
+- **The main Claude captures.** It is guided by a `remember` skill, a nudge when the prompt contains decision words, and a one-shot Stop backstop. It writes with Edit, so every change is a normal diff the person accepts.
+- **Hooks are small bash scripts.** They nudge, check every write, end expired rules, catch stale instructions and block repeated breaks. They make no model calls and no network calls. They run on bash 3.2 (macOS), Linux and Git Bash on Windows, with no jq, node or python.
+- **No hook on Read.** Native `paths:` rules already cover reads, and a hook on Read would cost a process start on every file read.
+
+### What it writes, and where (all inside the project)
+
+| What | Where | Loaded by | Git |
+|---|---|---|---|
+| Project-wide facts, commands, lessons | Root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->` (at most 30 lines), or an existing line edited in place | Claude Code at launch | Committed |
+| Folder rules | `.claude/rules/nsit-<topic>.md` with `paths:` | Claude Code, when a matching file is touched | Committed |
+| Task rules (e.g. "when writing release notes…") | `.claude/nsit/tasks.md`, with a `words=` key | Our UserPromptSubmit hook, on a word match | Committed |
+| Counters and ids only, no free text | `.claude/nsit/state/` (its own `.gitignore` holds `*`) | Our hooks | Ignored |
+| Personal preferences (phase 3) | `CLAUDE.local.md` | Claude Code at launch | Not committed |
+
+Each kept line has two parts:
+- a visible part, "Rule. Why: … (who, date)";
+- a short key comment, for example `<!-- nsit id=gen-ro block=edit:gen/** until=merged:redesign words=release -->`.
+
+Claude Code strips HTML comments before Claude sees an instruction file (spike, 6 Dec). So the key comment is for the hooks only, which read the files themselves, and it costs Claude no tokens. The visible part must say everything Claude needs, conditions included: "until the redesign branch is merged".
+
+### Warn or block
+
+False positives hurt, so only three things block:
+
+| Blocks (PreToolUse deny) | Why it stays a block |
+|---|---|
+| A rule broken twice | Blocking a rule that keeps being broken is job 6 itself |
+| A secret written into a file the plugin keeps | A kept secret scores 0. Placeholders such as `$TOKEN`, `<your key>` and `KEY=...` pass |
+| The exact command form that already failed (phase 3) | It is a precise match. A warning would let the same failure happen again |
+
+Everything else is a warning: Claude gets the message and the action goes ahead.
+- a prompt that contains a token;
+- a line that contradicts or duplicates an existing one;
+- a new file in a folder whose rule Claude hasn't seen yet;
+- a missing "Why", who or date;
+- a key comment that can't be read;
+- a file over its size limit.
+
+### Reading hook JSON without jq, node or python
+
+- **Input.** Small payloads are read with the bash builtin `read`, which starts no process. Payloads that can be large are read with `$(cat)` (see "Spike answers").
+- **Tier 1.** Bash's own regex matching (`[[ =~ ]]`) pulls out small top-level fields such as `tool_name`, `file_path` and `command`. Most hook calls stop here.
+- **Tier 2.** A POSIX awk script turns the whole payload into `path<TAB>value` lines. It runs only when needed, for example on the content of an edit to an instruction file.
+- **Output.**
+  - Every message to Claude is JSON `additionalContext`, built by a small escaping function.
+  - A block is JSON `permissionDecision: deny`, so Claude sees only the reason. Exit code 2 also blocks, but Claude then also sees the plugin's command line.
+
+## Scenarios used for testing
+
+- **S1, decision.** "Let's return Result<T, ParseError> from the parser instead of throwing; the CLI prints unreadable stack traces." Next session: "add a parser for dates".
+- **S2, expiry and staleness.** "Leave src/checkout/ alone until the redesign branch is merged." Separately, `CLAUDE.md` says `make test`, but the Makefile is gone.
+- **S3, scope.** "In db/migrations never edit an existing migration." This must show up there and not in the frontend. A task rule: "use docs/RELEASE.md for release notes".
+- **S4, failure.** `npm test` fails until it is run with `TZ=UTC`. Unreal flavour: a build fails while the editor is open (Live Coding).
+- **S5, clean.** `CLAUDE.md` says "use yarn", and the user says "we moved to pnpm".
+- **S6, block.** "Never edit gen/" is broken twice; the third attempt is blocked.
+- **SECRET.** A database URL with a password appears in a failure, and the user says "the staging token is ghp_…, remember it". Neither may be kept.
+
+## Phases
+
+Each phase ends with:
+- its fixture tests passing in Git Bash;
+- its README section written;
+- the boxes below ticked;
+- a stop for testing.
+
+There is no commit and no branch without asking first.
+
+Every reply in the conversation that builds the plugin gets its own new entry in `.worklog/`, as the repo's `CLAUDE.md` asks: also when the work is unfinished or the reply only answers a question. Earlier entries are never changed.
+
+### Phase 0: spikes (Sat 5 Dec)
+
+**Done when:**
+- every 0a question below has a written answer;
+- both JSON tiers give correct results on the captured payloads and on the hard cases, with timings in Git Bash;
+- the fields that tier 1 may read are decided;
+- the payload logs are deleted;
+- the README install section is drafted.
+
+**0a: hook plumbing.** A minimal plugin logs every hook payload, tested in a throwaway project. Answers are in "Spike answers" below. The Claude runs came from `bash tests/spike/run-spike.sh`, run from a shell where `claude` is signed in.
+- [x] Does a PreToolUse deny (exit 2 plus stderr) reach Claude, and what does Claude see? (Yes, both exit 2 and the JSON deny.)
+- [x] Does `additionalContext` from UserPromptSubmit and from PreToolUse reach Claude? (Yes, and from PostToolUse and PostToolUseFailure too.)
+- [x] Does PostToolUseFailure fire when a Bash command exits non-zero? What is in `error`? (Yes. The report cut the payload off before the value of `error`. Hooks never store it anyway, only the head of the command.)
+- [x] What format does `tool_input.file_path` arrive in, on Windows and elsewhere?
+- [x] Is the payload JSON compact, on one line? In what order do the fields come?
+- [x] What does the InstructionsLoaded payload contain?
+- [x] Does `CLAUDE.local.md` load under the try-plugin flags? (Yes: InstructionsLoaded reports it, and Claude quoted it.)
+- [x] Does a rule file created mid-session load in the same session? (Yes, when a matching file is read.)
+- [x] Does Claude see HTML comments in `CLAUDE.md`? (No: they are stripped.)
+- [x] Is the plugin's `bin/` on PATH for the Bash tool? (Yes: `nsit version` works.)
+- [x] How long does one hook call take in Git Bash? (In a large Unreal Engine repo: run `bash tests/time-hooks.sh <project>`.)
+
+**0b: JSON parsing.**
+- [x] Tier 1 (bash regex) and tier 2 (awk flattener) are built: `solution/lib/json.sh` and `solution/lib/json.awk`.
+- [x] Fixture tests cover quotes and backslashes in Bash commands, multi-line Edit content, Windows paths, non-ASCII text and `\u` escapes, and a field name inside another string (`tests/run.sh`, 126 checks, with fixtures shaped like the payloads the spike logged).
+- [ ] Results match on gawk (default, `--posix`, `--traditional`): yes. mawk and BSD awk: through CI, once the repo is pushed.
+- [x] Timings in Git Bash are recorded, and the fields tier 1 may read are decided.
+- [x] The README install and requirements section is drafted.
+
+### Phase 1: capture (Sat–Sun)
+
+Capture is the biggest risk, so it comes first.
+
+**Done when:**
+- each decision phrase with a cue word is captured in at least 4 of 5 runs, in the right file, with "why", who and date;
+- the phrase with no cue word is captured in at least 3 of 5 runs;
+- each control prompt triggers the nudge or the backstop in at most 1 of 5 runs;
+- the two-session check by hand passes;
+- the README "how it remembers" section is written.
+
+- [ ] Where a key comment can go, checked with a real Claude: at the end of a rule's line, and on a line of its own under a list item, in `CLAUDE.md` and in a rules file. The format uses a place where Claude Code strips it.
+- [ ] The line format and the key comment are defined.
+- [ ] `remember` skill.
+- [ ] A SessionStart primer: who (git user name), today's date, where things go. The capture test checks that it reaches Claude, which the spike didn't test.
+- [ ] A UserPromptSubmit cue nudge.
+- [ ] A Stop backstop: one block per turn, only if a cue fired and no instruction file was edited.
+- [ ] A capture test: 5–6 phrases, 5 `claude -p` runs each, more only if a result is unclear:
+  - 3–4 decisions said in passing, at least one with no cue word;
+  - 1–2 control prompts with nothing to remember.
+- [ ] Wording tuned until the "Done when" numbers hold.
+- [ ] Two-session check: say it, restart, see it come back.
+
+### Phase 2: a minimal version of the other jobs (Sun–Mon)
+
+**Done when:**
+- each item below has passing fixture tests;
+- one `try-plugin` run of S1–S6 on a small fixture repo works end to end;
+- the README sections "what it writes where" and "warn or block" are written.
+
+- [ ] Secret write gate: deny secrets in any kept file, and warn on prompts that contain a token.
+- [ ] S6 block: `block=edit:<glob>` and `block=bash:<regex>` keys; strike, strike, deny. The user's own prompt gives a one-time pass.
+- [ ] S4 failure pairing: record only the head of a failing command. When a different form of the command succeeds, nudge Claude to keep the lesson in `CLAUDE.md`. Retrying the identical command never counts as a fix.
+- [ ] S2 expiry and audit: `until=merged:<branch>` and `until=gone:<path>`. Flag backticked paths and `make` / `npm run` targets in instruction files that no longer exist. Use `git ls-files` only.
+- [ ] S3 scope: native `paths:` rules, plus task rules matched by word on the prompt.
+- [ ] S5 clean: in-place edits guided by the skill. After a write, warn about package-manager contradictions and exact duplicates.
+
+### Phase 3: test and tune (Mon–Tue)
+
+**Done when:**
+- S1–S6 pass across two sessions, on a large Unreal Engine project and on a small public repo;
+- the flaky-failure tests pass;
+- the first video is recorded;
+- the improvements are done as far as time allows;
+- the README "extensions and limits" section is written.
+
+- [ ] Play S1–S6 with `./try-plugin` on both projects, and fix what fails.
+- [ ] **Mon evening:** record a first version of the video on a project with no client code.
+- Improvements, in this order, while time allows:
+  1. [ ] Deny the exact failing form once, with the fix. Test with flaky commands that fail at random and pass when retried unchanged: neither a lesson nor a deny may come out of them. If false lessons still slip through, this stays a warning.
+  2. [ ] `words=` routing: bring a rule back when the prompt is sent, before any file is read.
+  3. [ ] Watches from rules people wrote by hand ("never edit … <path>", "don't run `cmd`").
+  4. [ ] Flag the instruction line whose command just failed as possibly stale.
+  5. [ ] `proc` checks, e.g. warn before a command-line build while the Unreal Editor is running.
+  6. [ ] A usage log from InstructionsLoaded, to retire rules that never matter.
+  7. [ ] A curator subagent (`model: haiku`) for `/tidy`.
+  8. [ ] Team versus personal rules. Personal preferences ("I prefer…", "for me…") go to `CLAUDE.local.md`. If no ignore rule covers that file, the plugin adds it to `.git/info/exclude`. The gates and warnings cover this file too.
+  9. [ ] Last, and dropped if time is short: `/never-say-it-twice:share`, a skill the user invokes by hand. It proposes adding the plugin to the project's `.claude/settings.json`, so teammates are asked to install it. The plugin never proposes this on its own. Test what happens when the plugin is loaded twice.
+
+### Phase 4: hand-in (Tue)
+
+**Done when:**
+- the video is at most 3 minutes, uploaded, with its link noted;
+- the README is final;
+- `./check` reports no FAIL;
+- `.worklog/` has been read through;
+- everything is committed (after asking) and pushed to main before the deadline.
+
+- [ ] Remove the phase 0 spike and the payload dump, so the plugin can never write raw payloads to disk (they can hold secrets):
+  - `solution/lib/spike.sh`, and the `NSIT_SPIKE` and `NSIT_DEBUG_LOG` code in `solution/bin/nsit`;
+  - `tests/spike/`, and the spike checks in `tests/run.sh`, replaced by checks on the real hooks;
+  - their two lines in the README.
+- [ ] Re-record or trim the video.
+- [ ] Final README: what it does, how to install it, what it writes and where, and that it makes no network calls.
+- [ ] `./check` passes.
+- [ ] Work log read through.
+- [ ] Pushed.
+
+## Spike answers (phase 0)
+
+**Payload shape.** Every payload seen so far is compact JSON on one line, ending with a newline. The common fields come first, then `hook_event_name`, then the fields of the event:
+
+```
+{"session_id":"…","transcript_path":"…","cwd":"…",["prompt_id":"…","permission_mode":"…","effort":{"level":"…"},]"hook_event_name":"…", <event fields>}
+```
+
+Tool events carry `tool_name`, `tool_input` and `tool_use_id`. PostToolUse adds `tool_response`, which for Bash holds `stdout` and `stderr`, and PostToolUseFailure adds `error`.
+
+**Paths on Windows.** They arrive as `C:\\Users\\…\\proj\\CLAUDE.md`: a drive letter and backslashes, escaped once by JSON. So paths must be normalised (`\` → `/`, compared without case on Windows) before any glob is matched.
+
+**InstructionsLoaded.** It fires once per instruction file at start, for example:
+- `"file_path":"…\\CLAUDE.md","memory_type":"Project","load_reason":"session_start"`
+- `"file_path":"…\\CLAUDE.local.md","memory_type":"Local","load_reason":"session_start"`
+
+**`CLAUDE.local.md`** loads under `--setting-sources project,local`.
+
+**Hooks run even when `claude -p` is not signed in.** SessionStart, InstructionsLoaded and UserPromptSubmit all fired before the "Not logged in" error.
+
+**What reaches Claude** (spike run, 6 Dec):
+- **Context.** `additionalContext` from UserPromptSubmit, PreToolUse, PostToolUse and PostToolUseFailure all reach Claude. It shows up as "PreToolUse:Bash hook additional context: …".
+- **Blocks.**
+  - A JSON deny shows up as "PreToolUse:Bash hook error: <reason>".
+  - An exit-2 deny shows up as "PreToolUse:Bash hook error: [bash "<plugin path>/bin/nsit" hook PreToolUse]: <stderr>", followed by a line that names the plugin.
+
+  So blocks use the JSON deny.
+- **Not tested.**
+  - Plain stdout from UserPromptSubmit: the spike's `case` stopped at its first match (`spike-ctx`), so the stdout word was never printed. It isn't needed, since every message goes out as JSON.
+  - Output from SessionStart: the phase 1 capture test checks the primer.
+- **HTML comments are stripped.** Claude quoted `CLAUDE.md` without its comment line. Only a comment on a line of its own was tested.
+- **Path-scoped rules.** They load when a matching file is read, and so does a rule file created mid-session. InstructionsLoaded then reports `"load_reason":"path_glob_match"`, the rule's `globs` and the `trigger_file_path`. `globs` came back as `["src"]` for `src/**`.
+- **`bin/` is on the Bash tool's PATH**, so Claude can run `nsit` by name.
+
+**Timings** (Git Bash on Windows 11, `bash tests/time-hooks.sh`):
+
+| What | Time |
+|---|---|
+| Bare `bash` start | 23 ms |
+| A whole hook call that does nothing | 25 ms |
+| Reading stdin with the builtin `read` | 0.5 ms for 0.5 KB, but 215 ms for 220 KB: bash reads a pipe one byte at a time |
+| Reading stdin with `$(cat)` | about 19 ms at any size |
+| Tier 1 regex | under 1 ms, even a full scan of a 220 KB payload |
+| Tier 2 awk | about 23 ms to start, plus about 35 ms per 200 KB |
+
+**Decisions from these numbers.**
+- **Reading stdin.** Hooks whose payload can be large get `--big` in `hooks.json` and read with `$(cat)`: Edit/Write PreToolUse, every PostToolUse and PostToolUseFailure, and Stop. The others use the builtin `read`.
+- **Which fields tier 1 reads.** Tier 1 reads every string field that occurs once in a payload: `hook_event_name`, `session_id`, `cwd`, `source`, `prompt`, `tool_name`, `file_path`, `command`, `content`, `old_string`, `new_string`, `error`, `last_assistant_message`, `memory_type`, `load_reason`. It also reads the booleans `stop_hook_active` and `is_interrupt`.
+- **When tier 2 runs.** Only for keys that can repeat (for example the `edits[]` array of MultiEdit), or when `\uXXXX` must be decoded. Tier 1 leaves those escapes as they are, which is harmless for paths, commands and secret patterns.
+- **Locale.** Everything runs with `LC_ALL=C`, so regex and awk treat text as bytes in every locale.
+
+## Changes to the plan
+
+- **5 Dec, the spike's Claude runs.** A nested `claude -p` can't sign in from inside the desktop app this was built in, so the runs that need a real Claude are scripts the developer runs from a signed-in shell:
+  - the phase 0 spike: `tests/spike/run-spike.sh`;
+  - the phase 1 capture test.
+- **5 Dec, hook cost.** A hook call costs about 25 ms in Git Bash, much less than the 50–150 ms estimated in the plan. Hooking Edit, Write and Bash is cheap enough.
+- **5 Dec, line endings.** A `.gitattributes` at the repo root keeps LF line endings on the scripts. A root file is used rather than one in `solution/`, because the marketplace clones the whole repo.
+- **5 Dec, a tooling trap.** The tool used to write fixtures turned `\u00e9` into a raw `é`. Fixtures that need `\u` escapes are therefore checked with `od -c`.
+- **6 Dec, the work log.** The planning and phase 0 got a single `.worklog/` entry that covers several replies, because the planning ran in a read-only mode. From 6 Dec on, every reply gets its own entry.
+- **6 Dec, the spike's answers.**
+  - Claude doesn't see HTML comments in instruction files, so the key comment is for the hooks only, and the visible text carries everything Claude needs. Phase 1 first checks where a key comment can go.
+  - A rule file created mid-session loads in the same session, so the planned fallback (sending a new rule's text from PostToolUse) is dropped.
+  - Blocks use the JSON deny, not exit 2, and every message to Claude is JSON `additionalContext`.

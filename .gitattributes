@@ -1,0 +1,8 @@
+# Scripts must keep LF line endings: bash fails on CRLF, e.g. after a checkout on Windows.
+*.sh             text eol=lf
+*.awk            text eol=lf
+*.json           text eol=lf
+*.md             text eol=lf
+solution/bin/*   text eol=lf
+check            text eol=lf
+try-plugin       text eol=lf
