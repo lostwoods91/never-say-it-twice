@@ -76,7 +76,7 @@ The plugin's notes are small: session flags, rule ids and paths, strike counts, 
 Some rules carry keys in their comment, which the hooks act on:
 
 - `until=merged:<branch>`, `until=gone:<path>`, `until=date:<YYYY-MM-DD>`: the rule ends. At session start the plugin checks the condition. Once it is met, the rule's guard stops, and Claude is told to delete the line.
-- `watch=edit:<glob>` or `watch="bash:<command>"`: the plugin counts the times the rule is broken (see below).
+- `watch=edit:<glob>` or `watch="bash:<command>"`: the plugin counts the times the rule is broken (see below). Lines people wrote by hand are watched too when they clearly forbid a path or a command, with no condition: "Never edit `gen/` by hand", "Leave `src/checkout/` alone", "Don't run `make deploy` locally". A line with "until", "unless", "if" or "without" in the same clause is followed by Claude but not counted.
 - `words=<word>,<word>`: in a task rule, the words that bring it back; in a folder rule, words of requests that lead into the folder without naming it.
 
 At each session start, the plugin also reads every instruction file and tells Claude about:
@@ -98,7 +98,7 @@ Wrong blocks are worse than missed ones, so only three things block:
 | Blocked | Why |
 |---|---|
 | A secret written into an instruction file, with Edit or Write or with a shell command (`echo … >> CLAUDE.md`, `tee`, `sed -i`, a heredoc): a known token format, a private key, a URL with a password, an `Authorization: Bearer …` value, a secret's name given a real-looking value (`DB_PASS=…`, `secret_key_base: …`, "the admin password is …"), a long key-like value next to a secret's name, or a value from your `.env` | A kept secret is shared with everyone who clones the project. Placeholders such as `$TOKEN` or `<your key>` pass, and so do commit SHAs and hashes on lines about commits or checksums. |
-| A `watch=` rule broken for the third time | The first two breaks only warn Claude, with the rule's text. From the third, the plugin denies the edit or the command. |
+| A watched rule broken for the third time: a kept `watch=` rule, or a hand-written "never edit `<path>`" or "don't run `<command>`" | The first two breaks only warn Claude, with the rule's text. From the third, the plugin denies the edit or the command. |
 | The exact form of a command that failed, after the same command worked with a new variable (`npm test` failed, `TZ=UTC npm test` worked) | It is a precise match, and a warning would let the same failure happen again, in a later session too. It is denied only once, with what worked: run again, it goes ahead. If it then works, the plugin forgets it and tells Claude the earlier failure may have been flaky. Forms are kept for 30 days, at most 20. |
 
 A blocked rule is still yours to override: say so in your own message, naming the target ("fix gen/api.ts anyway"), and the plugin lets it through for that turn. A pass is not a break, so it adds nothing to the count. Asking for the change without a go-ahead word does count: a rule that is broken on request again and again is the rule this guard is for. Creating a new file is never a break: "never edit an existing migration" still lets Claude add a new one. Instruction files are never blocked either.
@@ -120,18 +120,17 @@ What it doesn't do, or does only in part:
 - **Secrets are found by shape:** known token formats, URLs with a password, Authorization headers, values given to a secret's name, long key-like values on a line that names a secret, and the values in your `.env` files. A secret with none of these shapes gets through: a plain lower-case word as a password, or a key on a line that doesn't say what it is. In a message over 32 KB (a pasted log), the plugin reads only the first and last 16 KB line by line, to stay fast; the write gate reads every line of what is written.
 - **A shell command that writes a kept file** is checked as a whole: if it holds a secret, it is blocked, even when it removes one (`sed -i '/…/d'`). Claude is told to use Edit, which checks only what it adds. A file copied in with `cp` or `mv` is not read.
 - **`until=` is checked at session start,** not after a `git merge` in the middle of a session.
-- **Watches come only from kept lines.** A rule people wrote by hand ("never edit gen/") is followed by Claude, but the plugin doesn't count its breaks.
+- **Watches from hand-written lines are read only in clear forms**: a backticked path that exists (or a glob) after "never edit", "don't touch", "leave … alone" and the like, or a backticked command with arguments (or a known tool) after "never run" or "don't use". Anything else is followed by Claude but not counted. A hand-written rule's break count goes with its text, so rewording the line starts it again.
 - **Hooks need bash.** On Windows that is Git Bash, which Claude Code needs anyway.
 
 Possible extensions, roughly in order of value:
 
-1. Read watches from rules people wrote by hand, such as "never edit … `<path>`" or "don't run `<command>`".
-2. Flag the instruction line whose command just failed as possibly stale.
-3. Checks on running programs, such as a warning before a command-line build while the Unreal Editor is open.
-4. A usage log from Claude Code's InstructionsLoaded event, to retire rules that never matter.
-5. A curator subagent on a small model, for a `/tidy` command that merges and shortens rules.
-6. Team versus personal rules: personal preferences ("I prefer…") in `CLAUDE.local.md`, kept out of git.
-7. A command that proposes adding the plugin to the project's `.claude/settings.json`, so teammates are asked to install it.
+1. Flag the instruction line whose command just failed as possibly stale.
+2. Checks on running programs, such as a warning before a command-line build while the Unreal Editor is open.
+3. A usage log from Claude Code's InstructionsLoaded event, to retire rules that never matter.
+4. A curator subagent on a small model, for a `/tidy` command that merges and shortens rules.
+5. Team versus personal rules: personal preferences ("I prefer…") in `CLAUDE.local.md`, kept out of git.
+6. A command that proposes adding the plugin to the project's `.claude/settings.json`, so teammates are asked to install it.
 
 ## Development
 

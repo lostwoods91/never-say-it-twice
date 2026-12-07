@@ -269,7 +269,15 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
      - the skill says a folder rule may carry `words=` for the requests that lead there without naming it, and its migrations example has `words=schema,column,table`. That covers S3's "Add a status column to the orders table.";
      - cost: about 2 ms more per prompt with three folder rules indexed, side by side with the last commit;
      - 22 more fixture tests, 493 in all. Not yet run with a real Claude.
-  3. [ ] Watches from rules people wrote by hand ("never edit … <path>", "don't run `cmd`").
+  3. [x] Watches from rules people wrote by hand ("never edit … <path>", "don't run `cmd`"). Done, 8 Dec:
+     - `hand_watch` reads lines with no nsit key, at session start and after each write to an instruction file. It takes only clear forms:
+       - "never/don't/do not/must not + edit/modify/change/touch/hand-edit/rewrite", then a backticked path within 40 characters; or "leave `<path>` alone". The path must exist (relative to the project or to the file's folder) or be a glob. A folder becomes `<folder>/**`; instruction files are left out;
+       - "never/don't + run/execute/invoke/use", then a backticked command with arguments, or a known tool alone (`yarn`, `git`…). So "Don't use `any`" is not a watch;
+     - a condition in the same clause ("until", "unless", "if", "without", "once"…) means no watch: the rule is followed, not counted. The clause runs from the last sentence break before the prohibition to the first after it, so "Never edit `gen/`: if you need a change, run the generator" still counts;
+     - the watch id is `hand-<hash of the rule's text>`, so the break count survives a moved line. Rewording the line starts it again;
+     - breaks, the deny from the third and the "anyway" pass work as for kept rules;
+     - cost: on a 583-line instruction file with 229 lines in backticks (this ROADMAP pasted into a `CLAUDE.md`), the session start took about 60 ms more, side by side with the last commit. That text gave no watch;
+     - 34 more fixture tests, 527 in all: 21 lines read by the detector (10 watches, 11 not), and a project where a hand-written rule warns twice, keeps its count when moved, is denied the third time and lets a go-ahead through. Not yet run with a real Claude.
   4. [ ] Flag the instruction line whose command just failed as possibly stale.
   5. [ ] `proc` checks, e.g. warn before a command-line build while the Unreal Editor is running.
   6. [ ] A usage log from InstructionsLoaded, to retire rules that never matter.

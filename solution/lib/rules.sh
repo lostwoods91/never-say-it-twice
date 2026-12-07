@@ -262,6 +262,14 @@ rules_scan() {
               fi ;;
             esac
           fi ;;
+        *'`'*'`'*)
+          # A rule people wrote by hand: watched too, when it clearly forbids a path or a
+          # command. Its id comes from its text, so its break count survives moved lines.
+          if hand_watch "$line" "$dir"; then
+            e=$REPLY
+            rule_text "$line"; cmd_hash "$REPLY"
+            watch="${watch}hand-$REPLY$NSIT_TAB$f$NSIT_TAB$n$NSIT_TAB$e$NSIT_NL"
+          fi ;;
       esac
       if [ "$mode" = audit ] && secret_find "$line"; then
         _scan_add secrets "$f:$n: holds $REPLY"
@@ -328,6 +336,69 @@ watch_glob() {
   elif [[ $g == '**/'* ]] && [[ $r == ${g#\*\*/} ]]; then rc=0
   fi
   shopt -u nocasematch
+  return $rc
+}
+
+# hand_watch LINE DIR: a line people wrote by hand (no nsit key) in an instruction file in DIR,
+# that forbids changing a path or running a command, with no condition:
+#   "Never edit `gen/` by hand."           -> edit:gen/**
+#   "Leave `src/checkout/` alone."         -> edit:src/checkout/**
+#   "Don't run `make deploy` locally."     -> bash:make deploy
+# REPLY = the watch key. Only clear cases: a path that exists (or a glob), a command with
+# arguments or a known tool, and never a line with "until", "unless", "if", "without"…: a rule
+# with a condition is followed, not counted.
+NSIT_TOOLS="npm|npx|pnpm|yarn|bun|git|docker|kubectl|helm|terraform|make|cmake|pip|pip3|poetry|cargo|go|gradle|gradlew|mvn|dotnet|rm|curl|wget|ssh|scp|rsync|sudo|psql|mysql|composer|bundle|rake|rails|php|node|python|python3|deno|ng|expo|flutter|pod|fastlane"
+hand_watch() {
+  local l=$1 dir=$2 neg q span c re m pre post rc=1 nl=$'\n'
+  REPLY=""
+  case $l in *'`'*'`'*) ;; *) return 1 ;; esac
+  q="'"
+  neg="(never|don${q}?t|do not|must not|mustn${q}?t|should not|shouldn${q}?t|no one should)"
+  shopt -s nocasematch
+  case $l in *never*|*"n't"*|*"n${q}t"*|*not*|*alone*) ;; *) shopt -u nocasematch; return 1 ;; esac
+  re="(^|[^a-z])$neg[[:space:]]+(ever[[:space:]]+)?(edit|modify|change|touch|hand-edit|rewrite|write to|write into)[^\`]{0,40}\`([^\`]+)\`"
+  if [[ $l =~ $re ]]; then span=${BASH_REMATCH[5]} c=edit m=${BASH_REMATCH[0]}
+  else
+    re="(^|[^a-z])leave[[:space:]]+(the[[:space:]]+|everything[[:space:]]+in[[:space:]]+|anything[[:space:]]+in[[:space:]]+)?\`([^\`]+)\`[[:space:]]+(folder[[:space:]]+|directory[[:space:]]+|files?[[:space:]]+)?alone"
+    if [[ $l =~ $re ]]; then span=${BASH_REMATCH[3]} c=edit m=${BASH_REMATCH[0]}
+    else
+      re="(^|[^a-z])$neg[[:space:]]+(ever[[:space:]]+)?(run|execute|invoke|use)[[:space:]]+\`([^\`]+)\`"
+      [[ $l =~ $re ]] && span=${BASH_REMATCH[5]} c=bash m=${BASH_REMATCH[0]}
+    fi
+  fi
+  if [ -z "$span" ]; then shopt -u nocasematch; return 1; fi
+  # A condition in the same clause makes it a rule to follow, not to count: "until the redesign
+  # is merged", "unless the generator is broken". The clause: from the last sentence break before
+  # the match to the first after it, so "Never edit `gen/`: if you need a change, …" counts.
+  pre=${l%%"$m"*} post=${l#*"$m"}
+  pre=${pre##*[.!?;][[:space:]]}
+  post=${post%%[.!?][[:space:]]*}; post=${post%%[;:(]*}; post=${post%%" - "*}; post=${post%%" — "*}
+  re='(^|[^a-z])(until|unless|except|while|before|after|when|whenever|if|without|once|for now|this week|today)([^a-z]|$)'
+  if [[ "$pre$m$post" =~ $re ]]; then shopt -u nocasematch; return 1; fi
+  shopt -u nocasematch
+  if [ "$c" = bash ]; then
+    span=${span#"${span%%[![:space:]]*}"}; span=${span%"${span##*[![:space:]]}"}
+    case $span in *[\$\`\<\>\|\;\&]*|'') return 1 ;; esac
+    re="^($NSIT_TOOLS)([[:space:]]|$)"
+    case $span in *[[:space:]]*) ;; *) [[ $span =~ $re ]] || return 1 ;; esac
+    REPLY="bash:$span"
+    return 0
+  fi
+  # A path: no spaces or shell characters; relative to the project, or to DIR.
+  case $span in *[[:space:]\$\<\>\|\;\&\"\'\(\)\{\}]*|*://*|'') return 1 ;; esac
+  span=${span#./}
+  case $span in
+    *'*'*) REPLY="edit:$span"; return 0 ;;   # a glob, as written
+  esac
+  span=${span%/}
+  [ -n "$span" ] || return 1
+  if [ -e "$NSIT_PROJECT/$span" ]; then c=$span
+  elif [ -n "$dir" ] && [ -e "$NSIT_PROJECT/$dir/$span" ]; then c=$dir/$span
+  else return 1
+  fi
+  is_instruction "$c" && return 1   # instruction files are never guarded
+  if [ -d "$NSIT_PROJECT/$c" ]; then REPLY="edit:$c/**"; else REPLY="edit:$c"; fi
+  rc=0
   return $rc
 }
 

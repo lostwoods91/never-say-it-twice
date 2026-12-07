@@ -846,6 +846,72 @@ check_has "audit: a kept secret" "CLAUDE.local.md:1: holds a GitHub token" "$out
 case $out in *"$r36"*) bad "audit: never repeats the secret" ;; *) ok ;; esac
 rm -rf "$p2"
 
+echo "Rules written by hand"
+p3=$(mktemp -d 2>/dev/null || mktemp -d -t nsit3)
+git -C "$p3" init -q && git -C "$p3" config user.name "Sam Tester"
+st3=$p3/.claude/nsit/state
+h3() { env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$p3" "$BASH" "$sol/bin/nsit" hook "$@"; }
+t3() { local t=$1 out sep=""; shift; out='{"session_id":"h-1","tool_name":"'$t'","tool_input":{'; while [ $# -ge 2 ]; do json_escape "$2"; out="$out$sep\"$1\":\"$REPLY\""; sep=,; shift 2; done; printf '%s}}' "$out"; }
+mkdir -p "$p3/gen" "$p3/vendor" "$p3/src/checkout" "$p3/db/migrations" "$p3/legacy"
+for f in gen/api.ts vendor/lib.js src/checkout/cart.ts db/migrations/001_init.sql legacy/a.ts package-lock.json; do printf 'x\n' > "$p3/$f"; done
+NSIT_PROJECT=$p3
+hw() { if hand_watch "$2" "${3:-}"; then got=$REPLY; else got=none; fi; check_eq "hand rule: $2" "$1" "$got"; }
+hw "edit:gen/**" '- Never edit `gen/` by hand.'
+hw "edit:gen/**" '- Never edit `gen/`: if you need a change, edit the schema and run `npm run gen`.'
+hw "edit:gen/**" '- Never edit the generated files in `gen`.'
+hw "edit:src/checkout/**" '- Leave `src/checkout/` alone.'
+hw "edit:package-lock.json" "- Do not modify \`package-lock.json\` by hand; run \`npm install\` instead."
+hw "edit:**/*.sql" '- Never hand-edit `**/*.sql` files.'
+hw "edit:db/migrations/001_init.sql" '- Never edit `001_init.sql`.' db/migrations
+hw "bash:make deploy" "- Don't run \`make deploy\` locally. Why: it deploys to production."
+hw "bash:yarn" '- Never use `yarn`; we use pnpm.'
+hw "bash:rm -rf build" '- Never run `rm -rf build` from the root.'
+hw none "- Don't touch anything in \`src/checkout/\` until the redesign is merged."
+hw none '- Until the redesign lands, never edit `src/checkout/`.'
+hw none '- Never edit `gen/` without asking.'
+hw none "- Don't change \`src/checkout/\` if the payment flag is on."
+hw none '- Never edit `db/migrations/*.sql` once applied.'
+hw none "- Don't use \`any\` in TypeScript."
+hw none "- Don't edit \`src/old/\` by hand."
+hw none '- Run the tests with `make test`.'
+hw none '- Never commit `.env`.'
+hw none '- Never edit `CLAUDE.md` sections marked nsit.'
+hw none "- Don't run \`\$DEPLOY_CMD\` by hand."
+cat > "$p3/CLAUDE.md" <<'EOF'
+# Shop
+
+- Never edit `vendor/` by hand. Why: it is synced from upstream.
+- Don't run `make deploy` from a laptop.
+- Leave `legacy/` alone until it is deleted.
+EOF
+printf '{"session_id":"h-1","source":"startup"}' | h3 SessionStart >/dev/null
+check_eq "hand rules: two watched, the one with a condition not" "2" "$(grep -c '^hand-' "$st3/watch" 2>/dev/null)"
+check_has "hand rules: the edit watch" "	CLAUDE.md	3	edit:vendor/**" "$(cat "$st3/watch" 2>/dev/null)"
+check_has "hand rules: the command watch" "	CLAUDE.md	4	bash:make deploy" "$(cat "$st3/watch" 2>/dev/null)"
+out=$(t3 Edit file_path "$p3/vendor/lib.js" old_string x new_string y | h3 PreToolUse --big)
+check_has "hand rules: break 1 warns" "This is break 1 of 2" "$out"
+check_has "hand rules: the warning quotes the line" 'Never edit `vendor/` by hand.' "$out"
+hid=$(awk -F'\t' '$4 == "edit:vendor/**" { print $1 }' "$st3/watch")
+check_eq "hand rules: counted by an id from the text" "1" "$(awk -F'\t' -v id="$hid" '$1 == id { print $2 }' "$st3/strikes" 2>/dev/null)"
+# The line moves: same id, the count goes on.
+printf '# Shop\n\nA small shop.\n\n- Never edit `vendor/` by hand. Why: it is synced from upstream.\n- Don'"'"'t run `make deploy` from a laptop.\n' > "$p3/CLAUDE.md"
+printf '{"session_id":"h-1","source":"startup"}' | h3 SessionStart >/dev/null
+check_has "hand rules: a moved line keeps its id" "$hid	CLAUDE.md	5	edit:vendor/**" "$(cat "$st3/watch" 2>/dev/null)"
+out=$(t3 Edit file_path "$p3/vendor/lib.js" old_string x new_string y | h3 PreToolUse --big)
+check_has "hand rules: break 2 warns" "This is break 2 of 2" "$out"
+out=$(t3 Bash command "sed -i 's/x/y/' vendor/lib.js" | h3 PreToolUse)
+check_has "hand rules: break 3 is denied" '"permissionDecision":"deny"' "$out"
+json_escape "Update vendor/lib.js anyway"; printf '{"session_id":"h-1","prompt":"%s"}' "$REPLY" | h3 UserPromptSubmit >/dev/null
+out=$(t3 Edit file_path "$p3/vendor/lib.js" old_string x new_string y | h3 PreToolUse --big)
+check_has "hand rules: a go-ahead lets it through" "so this is allowed" "$out"
+out=$(t3 Bash command "make deploy ENV=prod" | h3 PreToolUse)
+check_has "hand rules: a command rule warns" "This is break 1 of 2" "$out"
+out=$(t3 Edit file_path "$p3/legacy/a.ts" old_string x new_string y | h3 PreToolUse --big)
+check_eq "hand rules: a rule with a condition is not counted" "" "$out"
+out=$(t3 Edit file_path "$p3/src/checkout/cart.ts" old_string x new_string y | h3 PreToolUse --big)
+check_eq "hand rules: other files are fine" "" "$out"
+rm -rf "$p3"
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
