@@ -171,7 +171,12 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
 - the README "extensions and limits" section is written.
 
 - [ ] Play S1–S6 with `./try-plugin` on both projects, and fix what fails.
-- [ ] Capture on smaller models: a short run of `tests/capture/run-capture.sh capture` with `MODEL=sonnet`, then `MODEL=haiku` (`RUNS=2`), to see whether capture still holds when the judges' model is weaker.
+- [x] Capture on smaller models: a short run of `tests/capture/run-capture.sh capture` with `MODEL=sonnet`, then `MODEL=haiku` (`RUNS=2`), to see whether capture still holds when the judges' model is weaker. Run on 7 Dec, 2 runs per phrase:
+  - **Sonnet: everything as expected.** Each of the four decisions was kept 2/2, in the right file, with Why, who and date. "We moved to pnpm" was an in-place edit with no `yarn install` left. The freeze had `until=merged:redesign` and `watch=`, never `block=`. With no reason given, Sonnet wrote "Why: not stated.".
+  - **Haiku: one miss.** The phrase with no cue word ("Release notes go in docs/RELEASE.md…") was kept 1/2: with no nudge, the primer alone didn't get it kept the second time. Haiku wrote the note and only offered to file it under a version. The other three were kept 2/2, in the right files, with Why, who and date. Two small differences:
+    - Haiku invented a reason for the checkout freeze ("a redesign branch is in progress…") where the user gave none;
+    - it wrapped `.nsit/tasks.md` and the edited pnpm line in `nsit:begin`/`nsit:end` markers, which do no harm.
+  - **Controls, both models:** 0 of 10 kept anything, and the backstop never fired. `control-limit` ("…make them pass. Don't change src/parser/number.test.ts.") got no nudge in 4/4, so the task-limit fix holds with a real Claude. The two tasks with cue words got their expected nudge and kept nothing.
 - [x] README "Extensions and limits", 7 Dec: the limits (pipes, PowerShell, both forms in one call, a pass before a failure, capture on other models, secrets by shape, `until=` at session start, watches only from kept lines, bash) and the extensions, from the improvements list. The "Warn or block" section now has its third block.
 - Fixes from the first end-to-end run (7 Dec):
   - [x] A limit on the current task is not a rule. "Run the tests and make them pass. Don't change run-tests.sh" was kept as a rule, with a watch. Done:
