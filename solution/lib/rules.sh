@@ -417,42 +417,263 @@ watch_target() {
   esac
 }
 
-# watch_bash_hit CMD WATCH: does the Bash command break this watch?
-#   bash:<command>  the command appears in it, as whole words
-#   edit:<glob>     it writes under the glob's folder: sed -i, perl -i, tee, rm, mv, truncate,
-#                   git rm/mv/checkout/restore, or a redirect into it
+# --- Shell commands, split roughly as the shell splits them --------------------------------------
+# sh_split CMD: SH_PARTS[0..SH_N-1] = the simple commands of CMD, each as its words joined by
+# \037, quotes removed. Parts end at ; & && | || newline ( ) ` and $( outside quotes; nothing
+# splits inside quotes, so `echo "rm gen/a.ts"` is one word given to echo. A redirect (>, >>,
+# 2>, &>, >|) is the word $_SH_RD, and the next word is its file; >&2 and 2>&1 are dropped; an
+# input redirect (<, <<, <<<) is $_SH_RI. A heredoc's body and a # comment are skipped. The
+# command given to `sh -c`, `bash -c` or `eval` is split too, one level deep. At most 8 KB of
+# CMD is read. The last command split is cached, so the watch rules share one split.
+_SH_US=$'\037' _SH_RD=$'\036>' _SH_RI=$'\036<'
+SH_SRC="" SH_DONE="" SH_N=0
+SH_PARTS=()
+sh_split() {
+  [ -n "$SH_DONE" ] && [ "$SH_SRC" = "$1" ] && return 0
+  SH_SRC=$1 SH_DONE=1 SH_N=0 SH_PARTS=()
+  _sh_split "${1:0:8192}"
+  # One level deeper: sh -c '…', bash -c "…", eval …
+  local i n=$SH_N j w
+  for ((i = 0; i < n; i++)); do
+    sh_words "${SH_PARTS[i]}"
+    case ${SH_W[0]##*/} in
+      sh|bash|zsh|dash|ksh)
+        for ((j = 1; j < ${#SH_W[@]} - 1; j++)); do
+          case ${SH_W[j]} in -*c*) [[ ${SH_W[j]} =~ ^-[a-z]*c[a-z]*$ ]] && { _sh_split "${SH_W[j + 1]}"; break; } ;; esac
+        done ;;
+      eval)
+        w=""
+        for ((j = 1; j < ${#SH_W[@]}; j++)); do w="$w ${SH_W[j]}"; done
+        _sh_split "$w" ;;
+    esac
+  done
+  return 0
+}
+
+# _sh_split TEXT: the lexer of sh_split. It appends to SH_PARTS. It reads the text a chunk at a
+# time (a run of plain characters, a quoted string, an operator), never a character at a time.
+_sh_split() {
+  local s=$1 m w="" inw="" part="" i=0 hd="" hdash="" hdnext="" l
+  local re_run=$'^[^ \t\n\'"\\\\;&|<>()`$#]+' re_sp=$'^[ \t]+' re_sq="^'([^']*)'?"
+  local re_dq='^"(([^"\\]|\\.)*)"?' re_bs='^\\(.?)' re_cm=$'^#[^\n]*'
+  local re_dup='^[0-9]*>&[0-9-]*' re_out='^([0-9]*>>?\|?|&>>?)' re_in='^[0-9]*(<<<|<<-|<<|<)'
+  local re_sep=$'^(&&|\\|\\||;;|[;&|()\n`]|\\$\\()'
+  while [ -n "$s" ] && [ $i -lt 4000 ]; do
+    i=$((i + 1))
+    m=""
+    # Redirects first: at a word's start, 2>/dev/null is a redirect, not the word 2.
+    case ${s:0:1} in
+      [0-9\<\>\&])
+        if [[ $s =~ $re_dup ]]; then
+          m=${BASH_REMATCH[0]}; _sh_word
+        elif [[ $s =~ $re_out ]]; then
+          m=${BASH_REMATCH[0]}; _sh_word; part="$part$_SH_RD$_SH_US"
+        elif [[ $s =~ $re_in ]]; then
+          m=${BASH_REMATCH[0]}; _sh_word; part="$part$_SH_RI$_SH_US"
+          case ${BASH_REMATCH[1]} in '<<') hdnext=1 hdash="" ;; '<<-') hdnext=1 hdash=1 ;; esac
+        fi ;;
+    esac
+    if [ -n "$m" ]; then :
+    elif [[ $s =~ $re_run ]]; then
+      m=${BASH_REMATCH[0]} w=$w$m inw=1
+    elif [[ $s =~ $re_sp ]]; then
+      m=${BASH_REMATCH[0]}; _sh_word
+    elif [[ $s =~ $re_sq ]]; then
+      m=${BASH_REMATCH[0]} w=$w${BASH_REMATCH[1]} inw=1
+    elif [[ $s =~ $re_dq ]]; then
+      m=${BASH_REMATCH[0]} l=${BASH_REMATCH[1]}
+      l=${l//\\\\/$'\001'}; l=${l//\\\"/\"}; l=${l//$'\001'/\\}
+      w=$w$l inw=1
+    elif [[ $s =~ $re_sep ]]; then
+      m=${BASH_REMATCH[0]}; _sh_part
+    elif [[ $s =~ $re_bs ]]; then
+      m=${BASH_REMATCH[0]}
+      [ "${BASH_REMATCH[1]}" = $'\n' ] || { w=$w${BASH_REMATCH[1]} inw=1; }
+    elif [ -z "$inw" ] && [[ $s =~ $re_cm ]]; then
+      m=${BASH_REMATCH[0]}
+    else
+      m=${s:0:1} w=$w$m inw=1
+    fi
+    s=${s:${#m}}
+    # After the line that opened a heredoc, its body: skipped, up to the delimiter line.
+    if [ "$m" = $'\n' ] && [ -n "$hd" ]; then
+      while [ -n "$s" ]; do
+        case $s in *$'\n'*) l=${s%%$'\n'*} s=${s#*$'\n'} ;; *) l=$s s="" ;; esac
+        l=${l%$'\r'}
+        [ -n "$hdash" ] && l=${l#"${l%%[!	]*}"}
+        [ "$l" = "$hd" ] && break
+      done
+      hd=""
+    fi
+  done
+  _sh_part
+}
+# The word read so far ends (_sh_word), and the part (_sh_part). They use _sh_split's locals.
+_sh_word() {
+  [ -n "$inw" ] || return 0
+  if [ -n "$hdnext" ]; then hd=$w hdnext=""; fi
+  part="$part$w$_SH_US" w="" inw=""
+}
+_sh_part() {
+  _sh_word
+  [ -n "$part" ] || return 0
+  SH_PARTS[SH_N]=${part%"$_SH_US"} SH_N=$((SH_N + 1)) part=""
+}
+
+# sh_words PART: SH_W = the words of a part of sh_split, from the command's name on: without
+# leading VAR=value settings, nor sudo, env, command, nohup, time, exec, nice, builtin, { or !
+# and their options. Redirects before the name are dropped with their file.
+SH_W=()
+sh_words() {
+  local p=$1$_SH_US w n=0 started="" pre="" skip=""
+  SH_W=()
+  while [ -n "$p" ]; do
+    w=${p%%"$_SH_US"*} p=${p#*"$_SH_US"}
+    if [ -z "$started" ]; then
+      if [ -n "$skip" ]; then skip=""; continue; fi
+      case $w in
+        "$_SH_RD"|"$_SH_RI") skip=1; continue ;;
+        sudo|env|command|nohup|time|exec|nice|builtin|'{'|'!') pre=1; continue ;;
+        -*) [ -n "$pre" ] && continue ;;
+        '') continue ;;
+      esac
+      [[ $w =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && continue
+      started=1
+    fi
+    SH_W[n]=$w n=$((n + 1))
+  done
+}
+
+# watch_path WORD GLOB: is WORD, a path in a command, under the glob? A relative path is read
+# from the project's root; an absolute one counts only inside the project (C:/…, /c/… too). A
+# folder of the project counts as what is in it: `rm -rf gen` is under gen/**.
+watch_path() {
+  local w=${1//\\//} g=$2
+  while [[ $w == ./* ]]; do w=${w#./}; done
+  [ -n "$w" ] || return 1
+  case $w in
+    /dev/*|'~'*|'$'*) return 1 ;;
+    /[A-Za-z]/*)
+      case $NSIT_PROJECT in [A-Za-z]:/*) w=${w:1:1}:${w:2} ;; esac
+      nsit_rel "$w" || return 1; w=$REPLY ;;
+    /*|[A-Za-z]:/*) nsit_rel "$w" || return 1; w=$REPLY ;;
+  esac
+  watch_glob "$w" "$g" && return 0
+  w=${w%/}
+  [ -n "$w" ] && [ -n "$NSIT_PROJECT" ] && [ -d "$NSIT_PROJECT/$w" ] && watch_glob "$w/_" "$g"
+}
+
+# _watch_edit GLOB: does a part of the last sh_split write a path under GLOB? What counts is
+# where the command writes, never a path it only reads:
+#   a redirect's file, whatever the command;
+#   rm, tee, truncate, mv: every path it is given;  cp: its last path, or -t's folder;
+#   sed -i, perl -i: the files, not the script;
+#   git rm, mv, checkout, restore: the paths (after -- when there is one).
+_watch_edit() {
+  local g=$1 i j n k p w prev verb inpl scr tdir dd skip
+  local -a a
+  for ((i = 0; i < SH_N; i++)); do
+    p=${SH_PARTS[i]}$_SH_US prev=""
+    while [ -n "$p" ]; do
+      w=${p%%"$_SH_US"*} p=${p#*"$_SH_US"}
+      [ "$prev" = "$_SH_RD" ] && watch_path "$w" "$g" && return 0
+      prev=$w
+    done
+    sh_words "${SH_PARTS[i]}"
+    n=${#SH_W[@]}
+    [ $n -ge 2 ] || continue
+    verb=${SH_W[0]##*/}
+    case $verb in rm|unlink|tee|truncate|shred|mv|cp|sed|perl|git) ;; *) continue ;; esac
+    # The paths it is given: options and redirects left out, and the values of the options
+    # that take one (sed -e, perl -e, cp -t, git checkout -b).
+    a=() k=0 inpl="" scr="" tdir="" dd="" skip=""
+    for ((j = 1; j < n; j++)); do
+      w=${SH_W[j]}
+      if [ -n "$skip" ]; then
+        [ "$skip" = t ] && tdir=$w
+        skip=""; continue
+      fi
+      case $w in "$_SH_RD"|"$_SH_RI") skip=1; continue ;; esac
+      if [ -z "$dd" ]; then
+        case $w in
+          --) dd=$k; continue ;;
+          --in-place*) inpl=1; continue ;;
+          --expression=*|--file=*) scr=1; continue ;;
+          --expression|--file) scr=1 skip=1; continue ;;
+          --target-directory=*) tdir=${w#*=}; continue ;;
+          --source|--orphan) skip=1; continue ;;
+          --*) continue ;;
+          -?*)
+            case $verb in
+              sed|perl)
+                if [[ $w =~ ^-[A-Za-z]*i ]]; then inpl=1
+                elif [[ $w =~ ^-[A-Za-z]*[eEf]$ ]]; then scr=1 skip=1
+                fi ;;
+              cp) [[ $w =~ ^-[A-Za-z]*t$ ]] && skip=t ;;
+              git) case $w in -b|-B|-s) skip=1 ;; esac ;;
+            esac
+            continue ;;
+        esac
+      fi
+      a[k]=$w k=$((k + 1))
+    done
+    j=0
+    case $verb in
+      cp)
+        if [ -n "$tdir" ]; then watch_path "$tdir" "$g" && return 0; continue; fi
+        [ $k -ge 2 ] && watch_path "${a[k - 1]}" "$g" && return 0
+        continue ;;
+      sed|perl)
+        [ -n "$inpl" ] || continue
+        [ -n "$scr" ] || j=1 ;;
+      git)
+        case ${a[0]} in rm|mv|checkout|restore) ;; *) continue ;; esac
+        if [ -n "$dd" ]; then j=$dd; else j=1; fi ;;
+    esac
+    for ((; j < k; j++)); do watch_path "${a[j]}" "$g" && return 0; done
+  done
+  return 1
+}
+
+# _watch_run WORDS...: does a part of the last sh_split start with these words (the command's
+# name compared by itself too: /usr/bin/npm is npm)? Without case.
+_watch_run() {
+  local i j n=$# rc=1 w
+  local -a want=("$@")
+  shopt -s nocasematch
+  for ((i = 0; i < SH_N && rc; i++)); do
+    sh_words "${SH_PARTS[i]}"
+    [ ${#SH_W[@]} -ge $n ] || continue
+    [[ ${SH_W[0]} == "${want[0]}" ]] || [[ ${SH_W[0]##*/} == "${want[0]}" ]] || continue
+    rc=0
+    for ((j = 1; j < n; j++)); do
+      [[ ${SH_W[j]} == "${want[j]}" ]] || { rc=1; break; }
+    done
+  done
+  shopt -u nocasematch
+  return $rc
+}
+
+# watch_bash_hit CMD WATCH: does the shell command break this watch?
+#   bash:<command>  a part of it runs the command: its words, at the part's start (after any
+#                   VAR=value, sudo or env). Spaces don't matter; quoted text never counts.
+#   edit:<glob>     a part of it writes under the glob (see _watch_edit)
 watch_bash_hit() {
-  local c=" $1 " w=$2 p s t re rc=1
+  local w=$2 p
+  local -a ws
+  sh_split "$1"
   case $w in
     bash:*)
       p=${w#bash:}
-      [ -n "$p" ] || return 1
-      shopt -s nocasematch
-      [[ $c == *[^A-Za-z0-9_./-]"$p"[^A-Za-z0-9_./-]* ]] && rc=0
-      shopt -u nocasematch
-      return $rc ;;
+      set -f; ws=($p); set +f
+      [ ${#ws[@]} -gt 0 ] || return 1
+      _watch_run "${ws[@]}" ;;
     edit:*)
-      watch_target "$w"; p=$REPLY
+      p=${w#edit:}
       [ -n "$p" ] || return 1
-      case $p in */*|*.*) ;; *) p="$p/" ;; esac
-      shopt -s nocasematch
-      if [[ $c == *"$p"* ]]; then
-        re='(sed[[:space:]]+(-[A-Za-z]*i|--in-place)|perl[[:space:]]+-[A-Za-z]*i|(^|[[:space:];&|(])(tee|rm|mv|truncate|git[[:space:]]+(rm|mv|checkout|restore))[[:space:]])'
-        if [[ $c =~ $re ]]; then rc=0
-        else
-          s=$c
-          re='>>?[[:space:]]*["'"'"']?([^[:space:]"'"'"';&|<>]+)'
-          while [[ $s =~ $re ]]; do
-            t=${BASH_REMATCH[1]}
-            [[ $t == *"$p"* ]] && { rc=0; break; }
-            s=${s/"${BASH_REMATCH[0]}"/ }
-          done
-        fi
-      fi
-      shopt -u nocasematch
-      return $rc ;;
+      _watch_edit "$p" ;;
+    *) return 1 ;;
   esac
-  return 1
 }
 
 # watch_check KIND SUBJECT: KIND edit (SUBJECT = project-relative path of an existing file) or
@@ -504,11 +725,27 @@ watch_check() {
 
 # watch_passes PROMPT: the user's message points at a watched target and says to go ahead anyway
 # ("change gen/api.ts anyway"): give that rule a pass for this turn. Prints "pass <id>" lines.
+# The go-ahead word must sit in a clause with no negation: "don't fix gen/api.ts anyway, leave
+# it" and "not even this once" give no pass. Clauses end at . ! ? (before a space) ; , "but"
+# and line ends; "don't worry" and "no worries" are no negation.
 watch_passes() {
-  local p=$1 id file ln w re='(^|[^[:alnum:]])(anyway|anyways|override|even though|despite|regardless|this once|this time|exception)([^[:alnum:]]|$)'
+  local p=$1 id file ln w c q ok="" i=0 sep=$'\037' rq=$'\xe2\x80\x99' ap neg excl
+  local re='(^|[^[:alnum:]])(anyway|anyways|override|even though|despite|regardless|this once|this time|exception)([^[:alnum:]]|$)'
   [ -f "$NSIT_STATE/watch" ] || return 0
+  ap="('|$rq)"
+  neg="(^|[^[:alnum:]])(don$ap?t|do not|never|not|no|nor|shouldn$ap?t|mustn$ap?t|can$ap?t|cannot|won$ap?t|stop|avoid|leave)([^[:alnum:]]|$)"
+  excl="don$ap?t worry|no worries|never mind|nevermind|no problem"
   shopt -s nocasematch
-  if [[ $p =~ $re ]]; then
+  q=$p
+  while [[ $q =~ $excl ]] && [ $i -lt 20 ]; do q=${q/"${BASH_REMATCH[0]}"/ }; i=$((i + 1)); done
+  q=${q//$'\n'/$sep}; q=${q//;/$sep}; q=${q//,/$sep}
+  q=${q//. /$sep}; q=${q//! /$sep}; q=${q//\? /$sep}; q=${q// but /$sep}; q=${q// But /$sep}
+  q=$q$sep
+  while [ -n "$q" ]; do
+    c=${q%%"$sep"*} q=${q#*"$sep"}
+    if [[ $c =~ $re ]] && ! [[ $c =~ $neg ]]; then ok=1; break; fi
+  done
+  if [ -n "$ok" ]; then
     while IFS="$NSIT_TAB" read -r id file ln w; do
       [ -n "$id" ] || continue
       watch_target "$w"

@@ -278,12 +278,19 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
      - breaks, the deny from the third and the "anyway" pass work as for kept rules;
      - cost: on a 583-line instruction file with 229 lines in backticks (this ROADMAP pasted into a `CLAUDE.md`), the session start took about 60 ms more, side by side with the last commit. That text gave no watch;
      - 34 more fixture tests, 527 in all: 21 lines read by the detector (10 watches, 11 not), and a project where a hand-written rule warns twice, keeps its count when moved, is denied the third time and lets a go-ahead through. Not yet run with a real Claude.
-  4. [ ] Flag the instruction line whose command just failed as possibly stale.
-  5. [ ] `proc` checks, e.g. warn before a command-line build while the Unreal Editor is running.
-  6. [ ] A usage log from InstructionsLoaded, to retire rules that never matter.
-  7. [ ] A curator subagent (`model: haiku`) for `/tidy`.
-  8. [ ] Team versus personal rules. Personal preferences ("I prefer…", "for me…") go to `CLAUDE.local.md`. If no ignore rule covers that file, the plugin adds it to `.git/info/exclude`. The gates and warnings cover this file too.
-  9. [ ] Last, and dropped if time is short: `/never-say-it-twice:share`, a skill the user invokes by hand. It proposes adding the plugin to the project's `.claude/settings.json`, so teammates are asked to install it. The plugin never proposes this on its own. Test what happens when the plugin is loaded twice.
+  4. [x] Fake hook payloads that broke the watches and the gate. Done, 8 Dec:
+     - `watch=edit` from the shell counted a write verb anywhere in the command and the folder anywhere, so `rm -rf node_modules && cat gen/api.ts` was a break, and after two of those a plain read was denied. `cp` into `gen/` was missed. Commands are now split roughly as the shell does (`sh_split`): parts at `;` `&&` `||` `|` and newlines outside quotes, quotes removed, redirects marked, heredoc bodies and comments skipped, and the command given to `sh -c` or `eval` split one level deeper. Only where the verb writes counts: a redirect's file; every path given to `rm`, `tee`, `truncate`, `mv`; `cp`'s last path or its `-t` folder; the files of `sed -i` and `perl -i`, not the script; the paths of `git rm/mv/checkout/restore`, after `--` when there is one. A path counts when it matches the glob, read from the project root or absolute inside the project, and a folder counts as what is in it (`rm -rf gen`);
+     - `watch=bash` matched the words anywhere: `echo "do not npm publish"` and `git log --grep "npm publish"` were breaks, and `npm   publish` was not. The watched words must now start a part, after any `VAR=value`, `sudo` or `env`, with spaces squeezed;
+     - "don't fix gen/api.ts anyway, leave it" gave a pass. The go-ahead word now needs a clause with no negation ("don't", "not", "never", "leave"…; "don't worry" and "no worries" are none). Clauses end at `.`, `!`, `?`, `;`, `,`, "but" and line ends;
+     - the shell secret gate checks any command that names an instruction file, whatever its verb (`cp`, `python -c`, `node -e`, a Windows path with backslashes), and no longer only redirects, `tee`, `sed -i` and `perl -i`;
+     - cost: about 15 ms in Git Bash for a 230-character command checked against three watches, nothing when there is no watch;
+     - 65 more fixture tests, 592 in all. Every case from the report, the ones that must break and the ones that must not, is in `tests/fixtures/watch-bash.tsv` and `tests/fixtures/watch-passes.tsv`; the secret ones stay inline in `tests/run.sh`, since tokens are built at run time. Run against the old code, 35 of them fail.
+  5. [ ] Flag the instruction line whose command just failed as possibly stale.
+  6. [ ] `proc` checks, e.g. warn before a command-line build while the Unreal Editor is running.
+  7. [ ] A usage log from InstructionsLoaded, to retire rules that never matter.
+  8. [ ] A curator subagent (`model: haiku`) for `/tidy`.
+  9. [ ] Team versus personal rules. Personal preferences ("I prefer…", "for me…") go to `CLAUDE.local.md`. If no ignore rule covers that file, the plugin adds it to `.git/info/exclude`. The gates and warnings cover this file too.
+  10. [ ] Last, and dropped if time is short: `/never-say-it-twice:share`, a skill the user invokes by hand. It proposes adding the plugin to the project's `.claude/settings.json`, so teammates are asked to install it. The plugin never proposes this on its own. Test what happens when the plugin is loaded twice.
 
 ### Phase 4: hand-in (Tue)
 
@@ -409,7 +416,7 @@ In two large Unreal Engine projects, with about 23,000 and 77,000 tracked files 
 - **7 Dec, phase 2 choices.**
   - Task rules live in `.nsit/tasks.md` at the project root: outside `.claude/`, so writing them asks nothing, and not a file Claude Code loads, so they cost nothing in other tasks. The UserPromptSubmit hook shows a rule when the message uses one of its `words=` (a word start, any case). The capture test's release-notes phrase now expects that file.
   - A pass for a watched rule needs the user's message to name the target (`gen/`, the command) and to say go ahead: "anyway", "override", "even though", "despite", "regardless", "this once", "this time", "exception". Naming the file alone is not a pass, or a rule broken on request would never block. Breaks are counted per edit or command, across sessions, in `state/strikes`, and never reset by themselves.
-  - `watch=edit` also catches Bash writes under the glob's folder: `sed -i`, `perl -i`, `tee`, `rm`, `mv`, `truncate`, `git rm/mv/checkout/restore`, and a redirect into it. Reading is never a break.
+  - `watch=edit` also catches Bash writes under the glob's folder: `sed -i`, `perl -i`, `tee`, `rm`, `mv`, `truncate`, `git rm/mv/checkout/restore`, and a redirect into it. Reading is never a break. (8 Dec: only the paths these verbs write count, and `cp` too; see phase 3.)
   - Failure pairing keeps a command's head (its program and up to two plain words, such as `npm run build`: no value, path or URL) and a hash of the whole command, computed with bash arithmetic. A different form that works nudges once. The identical form working means a flaky failure: no nudge, and the failure is forgotten.
   - `until=merged:<branch>` follows git's own meaning of merged, so a branch with no commits of its own counts as merged. It never ends while that branch is checked out, it tries `origin/<branch>` too, and an unknown branch keeps the rule.
   - The audit lists instruction files with `git ls-files` and pathspecs, whose output is a few lines, plus the files written before (`state/files`). It never walks the folders. A backticked path is flagged only when its first folder exists, so `origin/main` is not taken for a path.

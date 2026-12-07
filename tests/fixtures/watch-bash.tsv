@@ -1,0 +1,52 @@
+# watch_bash_hit cases: expected<TAB>watch key<TAB>command. Read by tests/run.sh, in a project
+# that has gen/ and src/ folders. "hit" counts a break; "no" must not (a false strike denies
+# a later read once two are counted).
+# watch=edit: the command writes under the glob.
+hit	edit:gen/**	sed -i 's/a/b/' gen/api.ts
+hit	edit:gen/**	echo x > gen/api.ts
+hit	edit:gen/**	rm -f gen/old.ts
+hit	edit:gen/**	rm -rf gen
+hit	edit:gen/**	cp src/a.ts gen/
+hit	edit:gen/**	cp src/a.ts gen
+hit	edit:gen/**	cp src/a.ts gen/api.ts
+hit	edit:gen/**	cp -t gen/ src/a.ts
+hit	edit:gen/**	cat src/a.ts | tee gen/api.ts
+hit	edit:gen/**	mv gen/api.ts gen/b.ts
+hit	edit:gen/**	git checkout main -- gen/api.ts
+hit	edit:gen/**	npm run build && echo x >> gen/api.ts
+hit	edit:gen/**	bash -c "rm gen/api.ts"
+hit	edit:gen/**	perl -pi -e 's/a/b/' gen/api.ts
+hit	edit:gen/**	truncate -s 0 ./gen/api.ts
+hit	edit:**/*.sql	sed -i.bak s/a/b/ db/migrations/001.sql
+# watch=edit: a write verb and the folder in one command, but nothing written under it.
+no	edit:gen/**	rm -rf node_modules && cat gen/api.ts
+no	edit:gen/**	grep -rn Usr gen/ | tee /tmp/out.txt
+no	edit:gen/**	sed -i s/a/b/ src/a.ts; cat gen/api.ts
+no	edit:gen/**	git checkout main -- src/a.ts && ls gen/
+no	edit:gen/**	cat gen/api.ts
+no	edit:gen/**	grep foo gen/api.ts > /tmp/out
+no	edit:gen/**	cp gen/api.ts /tmp/x
+no	edit:gen/**	echo "rm gen/api.ts"
+no	edit:gen/**	diff gen/api.ts src/a.ts 2>&1 | tee out.txt
+no	edit:gen/**	sed -i s/gen/x/ src/a.ts
+no	edit:gen/**	sed -i s/a/b/ src/app.ts
+no	edit:gen/**	rm -f gen.txt 2>/dev/null
+no	edit:gen/**	sed s/a/b/ gen/api.ts > src/api.ts
+# watch=bash: the command runs, at the start of a part, spaces squeezed.
+hit	bash:npm publish	npm publish
+hit	bash:npm publish	npm   publish
+hit	bash:npm publish	cd pkg && npm publish --access public
+hit	bash:npm publish	NPM_TOKEN_FILE=x npm publish
+hit	bash:npm publish	npm test; npm publish
+hit	bash:npm publish	sh -c "npm publish"
+hit	bash:npm publish	sudo -E npm publish
+hit	bash:git push --force	git push --force origin main
+hit	bash:make deploy	make deploy
+# watch=bash: the words only appear as text.
+no	bash:npm publish	echo "do not npm publish"
+no	bash:npm publish	git log --grep "npm publish"
+no	bash:npm publish	grep -rn 'npm publish' docs/
+no	bash:npm publish	echo npm publish
+no	bash:npm publish	npm test # then npm publish
+no	bash:git push --force	git push origin main
+no	bash:make deploy	cmake deploy

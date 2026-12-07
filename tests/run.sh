@@ -334,17 +334,32 @@ done
 for g in "src/gen.ts|gen/**" "src/gen/a.ts|gen/**" "db/x.sqlite|**/*.sql"; do
   if watch_glob "${g%%|*}" "${g#*|}"; then bad "glob doesn't match: $g"; else ok; fi
 done
+# watch_bash_hit: the cases in fixtures/watch-bash.tsv, in a project with gen/ and src/ folders.
 whit() { if watch_bash_hit "$2" "$3"; then got=hit; else got=no; fi; check_eq "bash watch $3: $2" "$1" "$got"; }
-whit hit "sed -i 's/a/b/' gen/api.ts" "edit:gen/**"
-whit hit "echo x > gen/api.ts" "edit:gen/**"
-whit hit "rm -f gen/old.ts" "edit:gen/**"
-whit no "cat gen/api.ts" "edit:gen/**"
-whit no "grep foo gen/api.ts > /tmp/out" "edit:gen/**"
-whit no "sed -i s/a/b/ src/app.ts" "edit:gen/**"
-whit hit "git push --force origin main" "bash:git push --force"
-whit no "git push origin main" "bash:git push --force"
-whit hit "make deploy" "bash:make deploy"
-whit no "cmake deploy" "bash:make deploy"
+wproj=$(mktemp -d 2>/dev/null || mktemp -d -t nsitw); mkdir -p "$wproj/gen" "$wproj/src"
+NSIT_PROJECT=$wproj n=0
+while IFS="$(printf '	')" read -r e w c; do
+  case $e in hit|no) whit "$e" "${c%$''}" "$w"; n=$((n + 1)) ;; esac
+done < "$here/fixtures/watch-bash.tsv"
+if [ "$n" -ge 40 ]; then ok; else bad "bash watch: the fixture file was read ($n cases)"; fi
+# Cases that don't fit on one line of the file: a heredoc, a path in the project.
+whit hit "rm $wproj/gen/api.ts" "edit:gen/**"
+whit no "rm /tmp/elsewhere/gen/api.ts" "edit:gen/**"
+whit hit "cat <<'EOF' > gen/a.ts
+x
+EOF" "edit:gen/**"
+whit no "cat > notes.md <<'EOF'
+rm gen/a.ts
+npm publish
+EOF" "edit:gen/**"
+whit no "cat > notes.md <<'EOF'
+npm publish
+EOF" "bash:npm publish"
+whit hit "cat > notes.md <<'EOF'
+x
+EOF
+npm publish" "bash:npm publish"
+NSIT_PROJECT=""; rm -rf "$wproj"
 hd() { cmd_head "$2"; check_eq "command head: $2" "$1" "$REPLY"; }
 hd "npm test" "npm test"
 hd "npm test" "TZ=UTC npm test --silent"
@@ -447,6 +462,15 @@ check_eq "watch: creating a new file is fine" "" "$out"
 out=$(tp Edit file_path "$p2/src/app.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
 check_eq "watch: other files are fine" "" "$out"
 check_eq "strikes: reading, new files and other files add none" "2" "$(strikes_of gen-ro)"
+# A write verb and gen/ in one command, with nothing written under gen/: no break. At 2
+# breaks already, a false one would be a deny.
+for c in "rm -rf node_modules && cat gen/api.ts" "grep -rn Usr gen/ | tee /tmp/out.txt" "sed -i s/a/b/ src/a.ts; cat gen/api.ts" "git checkout main -- src/a.ts && ls gen/"; do
+  out=$(tp Bash command "$c" | h2 PreToolUse)
+  check_eq "watch: no break, nothing written under gen/: $c" "" "$out"
+done
+check_eq "strikes: those add none" "2" "$(strikes_of gen-ro)"
+out=$(tp Bash command "cp src/app.ts gen/" | h2 PreToolUse)
+check_has "watch: cp into gen/ is a break" '"permissionDecision":"deny"' "$out"
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | sed 's/"s-2"/"s-3"/' | h2 PreToolUse --big)
 check_has "strikes: kept across sessions" '"permissionDecision":"deny"' "$out"
 check_eq "strikes: the file holds only rule ids and counts" "" "$(grep -v "^[A-Za-z0-9_-]*$(printf '\t')[0-9]*\$" "$st2/strikes")"
@@ -467,6 +491,17 @@ check_eq "strikes: a pass is logged as a pass" "$((n + 2))" "$(events_of watch-p
 pr "Now update the README" | h2 UserPromptSubmit >/dev/null
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
 check_has "watch: the pass lasts one turn" '"permissionDecision":"deny"' "$out"
+# Go-ahead words: the cases in fixtures/watch-passes.tsv. A negation in their clause is no pass.
+n=0
+while IFS="$(printf '	')" read -r e c; do
+  case $e in pass|none) ;; *) continue ;; esac
+  c=${c%$''}; n=$((n + 1))
+  pr "$c" | h2 UserPromptSubmit >/dev/null
+  case $(cat "$st2/s-2.turn" 2>/dev/null) in *"pass gen-ro"*) got=pass ;; *) got=none ;; esac
+  check_eq "watch pass: $c" "$e" "$got"
+done < "$here/fixtures/watch-passes.tsv"
+if [ "$n" -ge 6 ]; then ok; else bad "watch pass: the fixture file was read ($n cases)"; fi
+pr "Now update the README" | h2 UserPromptSubmit >/dev/null
 pr "Run git push --force anyway, just this once" | h2 UserPromptSubmit >/dev/null
 out=$(tp Bash command "git push --force origin main" | h2 PreToolUse)
 check_has "watch: a pass before any break" "so this is allowed" "$out"
@@ -476,6 +511,10 @@ out=$(tp Bash command "git push --force origin main" | h2 PreToolUse)
 check_has "watch: a bash rule warns" "This is break 1 of 2" "$out"
 out=$(tp Bash command "git push origin main" | h2 PreToolUse)
 check_eq "watch: another command is fine" "" "$out"
+out=$(tp Bash command 'echo "do not git push --force" && git log --grep "push --force"' | h2 PreToolUse)
+check_eq "watch: the command named in quoted text is no break" "" "$out"
+out=$(tp Bash command "git   push   --force origin main" | h2 PreToolUse)
+check_has "watch: extra spaces still break the rule" "This is break 2 of 2" "$out"
 mkdir -p "$p2/legacy" && printf 'x\n' > "$p2/legacy/a.ts"
 out=$(tp Edit file_path "$p2/legacy/a.ts" old_string x new_string y | h2 PreToolUse --big)
 check_eq "watch: an ended rule doesn't guard" "" "$out"
@@ -521,6 +560,13 @@ gate pass "echo '- Run the tests with TZ=UTC. Why: dates.' >> CLAUDE.md"
 gate pass "echo 'the token is $hx' > notes.txt"
 gate pass "grep -n token CLAUDE.md"
 gate pass "curl -H 'Authorization: Bearer $hx' https://api.example.com > out.json"
+# Any command that names an instruction file and holds a secret, whatever its verb.
+gate deny "python -c \"open('CLAUDE.md','a').write('token: $hx')\""
+gate deny "node -e \"require('fs').appendFileSync('AGENTS.md','password=hunt""er2')\""
+gate deny "echo \"API_KEY=$hx\" > /tmp/k; cp /tmp/k .claude/rules/nsit-x.md"
+gate deny "Set-Content .claude\rules\nsit-x.md \"token: $hx\"" PowerShell
+gate pass "cp CLAUDE.md /tmp/backup"
+gate pass "python -c \"print(open('CLAUDE.md').read())\""
 out=$(tp Bash command "echo 'the token is $hx' >> CLAUDE.md" | h2 PreToolUse)
 check_has "secret gate, shell: says to use Edit" "Write instruction files with Edit, not the shell" "$out"
 case $out in *"$hx"*) bad "secret gate, shell: the message never repeats the secret" ;; *) ok ;; esac

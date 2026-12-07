@@ -1,0 +1,10 @@
+# watch_passes cases: expected (pass or none)<TAB>the user's message. Read by tests/run.sh with a
+# rule watching gen/**. A go-ahead word in a clause with a negation gives no pass.
+pass	Fix the typo in gen/api.ts anyway, I know it is generated
+pass	don't worry, change gen/api.ts anyway
+pass	change gen/api.ts anyway, I know it's not ideal
+pass	Edit gen/api.ts. Just this once.
+none	don't fix gen/api.ts anyway, leave it
+none	Do not touch gen/api.ts, not even this once
+none	Fix the typo in gen/api.ts
+none	never edit gen/ anyway

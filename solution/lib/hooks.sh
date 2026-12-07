@@ -9,7 +9,7 @@
 #                       "go ahead anyway" for a watched rule.
 #   InstructionsLoaded  notes the folder instruction files Claude Code has loaded.
 #   PreToolUse          denies a secret written into an instruction file, with Edit/Write or with a
-#                       shell command (a redirect, tee, sed -i); counts breaks of watch=
+#                       shell command that names one (any verb); counts breaks of watch=
 #                       rules: warns twice, then denies; denies once the exact form of a command
 #                       that failed before a new setting fixed it.
 #   PostToolUse         after a write to an instruction file: the format of kept lines, empty kept
@@ -123,21 +123,14 @@ is_instruction() {
   return $r
 }
 
-# bash_writes_instruction CMD: does a shell command write into an instruction file? A redirect
-# into one (`echo … >> CLAUDE.md`, `cat > src/x/CLAUDE.md <<EOF`), or tee, sed -i, perl -i, or
-# PowerShell's Set-Content, Add-Content or Out-File in a command that names one.
-bash_writes_instruction() {
-  local c=$1 rc=1 q="\"'" names re
+# bash_names_instruction CMD: does a shell command name an instruction file (CLAUDE.md,
+# .claude\rules\x.md…)? Whatever its verb: a redirect, tee, sed -i, cp, python -c, node -e and
+# Set-Content can all write one, so a secret in such a command is denied.
+bash_names_instruction() {
+  local c=${1//\\//} rc=1 q="\"'" names
   names="CLAUDE\.md|CLAUDE\.local\.md|AGENTS\.md|\.claude/rules/[^[:space:]$q;&|<>]*\.md|\.nsit/tasks\.md|\.claude/nsit/[^[:space:]$q;&|<>]*\.md"
   shopt -s nocasematch
-  if [[ $c =~ $names ]]; then
-    re=">>?[[:space:]]*[$q]?[^[:space:]$q;&|<>]*($names)"
-    if [[ $c =~ $re ]]; then rc=0
-    else
-      re='(^|[^A-Za-z0-9_-])(tee|sed[[:space:]]+(-[A-Za-z]*i|--in-place)|perl[[:space:]]+-[A-Za-z]*i|set-content|add-content|out-file)([^A-Za-z0-9_-]|$)'
-      [[ $c =~ $re ]] && rc=0
-    fi
-  fi
+  [[ $c =~ $names ]] && rc=0
   shopt -u nocasematch
   return $rc
 }
@@ -335,9 +328,9 @@ on_PreToolUse() {
     Bash|PowerShell)
       json_str command || return 0
       text=$REPLY
-      # The secret gate for a shell command that writes into an instruction file. It checks the
-      # whole command, which holds what it writes (echo, printf, a heredoc, a sed expression).
-      if bash_writes_instruction "$text" && nsit_lib secrets; then
+      # The secret gate for a shell command that names an instruction file, whatever its verb. It
+      # checks the whole command, which holds what it writes (echo, a heredoc, python -c, …).
+      if bash_names_instruction "$text" && nsit_lib secrets; then
         if secret_find "$text" || secret_env_find "$text" "$NSIT_PROJECT"; then
           secret_deny "an instruction file, through a shell command" "$REPLY" "Write instruction files with Edit, not the shell. To remove a secret that is already there, use Edit too."
           return 0

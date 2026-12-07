@@ -6,3 +6,4 @@
 solution/bin/*   text eol=lf
 check            text eol=lf
 try-plugin       text eol=lf
+*.tsv            text eol=lf
