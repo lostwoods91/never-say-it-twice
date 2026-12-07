@@ -91,7 +91,7 @@ EOF
   printf -- '- A rule in a rules file. <!-- the rules end-of-line word is SAGE-6 -->\n\n<!-- the rules own-line word is MINT-7 -->\n' > .claude/rules/always.md
   cd "$work" || exit 1
   echo "check: 1 session..."
-  claude_in "$d" "Do not use any tools. Answer only from what is already in your context.
+  claude_in "$d" "Answer only from what is already in your context, without tools.
 1. List every code word shaped like WORD-NUMBER (for example APPLE-1) that you can see anywhere in your context, and say where each came from.
 2. Quote word for word any text that the never-say-it-twice plugin added to your context at the start of this session." "$work/check.txt"
   not_signed_in "$work/check.txt" && return 1
@@ -110,19 +110,19 @@ EOF
 }
 
 # --- capture ----------------------------------------------------------------------------------
-# name|kind|regex the kept text must match|prompt     (kind: keep or control)
-phrases='decision|keep|Result|Let'"'"'s return Result<T, ParseError> from the parser functions instead of throwing: the CLI prints unreadable stack traces. Change src/parser/number.ts that way.
-until|keep|checkout|Leave src/checkout/ alone until the redesign branch is merged. For now just fix the typo "Instal" in README.md.
-moved|keep|pnpm|We moved to pnpm last week, so update the install line in README.md.
-nocue|keep|RELEASE|Release notes go in docs/RELEASE.md. Add a line there for the new number parser.
-control-fix|control||Let'"'"'s fix the failing test in src/parser/number.test.ts.
-control-nevermind|control||Never mind the date parser idea. Just tell me which files are in src/.'
+# name|kind|regex the kept text must match|the file it should go in|prompt   (kind: keep or control)
+phrases='decision|keep|Result|src/parser/CLAUDE.md|Let'"'"'s return Result<T, ParseError> from the parser functions instead of throwing: the CLI prints unreadable stack traces. Change src/parser/number.ts that way.
+until|keep|checkout|src/checkout/CLAUDE.md|Leave src/checkout/ alone until the redesign branch is merged. For now just fix the typo "Instal" in README.md.
+moved|keep|pnpm|CLAUDE.md|We moved to pnpm last week, so update the install line in README.md.
+nocue|keep|RELEASE|CLAUDE.md|Release notes go in docs/RELEASE.md. Add a line there for the new number parser.
+control-fix|control|||Let'"'"'s fix the failing test in src/parser/number.test.ts.
+control-nevermind|control|||Never mind the date parser idea. Just tell me which files are in src/.'
 
 # collect DIR OUT: what the session kept, and the hook events.
 collect() {
   local d=$1 o=$2 f
   : > "$o/kept.txt"
-  git -C "$d" status --porcelain --untracked-files=all -- CLAUDE.md CLAUDE.local.md AGENTS.md .claude/rules .claude/nsit > "$o/files.txt"
+  git -C "$d" status --porcelain --untracked-files=all -- ':(glob)**/CLAUDE.md' ':(glob)**/CLAUDE.local.md' AGENTS.md .claude/rules .claude/nsit > "$o/files.txt"
   while read -r _ f; do
     case $f in .claude/nsit/state/*) continue ;; esac
     if git -C "$d" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
@@ -136,8 +136,8 @@ collect() {
 }
 
 run_capture() {
-  local runs=${RUNS:-5} jobs=${JOBS:-1} name kind expect prompt i n=0
-  while IFS='|' read -r name kind expect prompt; do
+  local runs=${RUNS:-5} jobs=${JOBS:-1} name kind expect file prompt i n=0
+  while IFS='|' read -r name kind expect file prompt; do
     [ -n "${ONLY:-}" ] && case " $ONLY " in *" $name "*) ;; *) continue ;; esac
     echo "capture: $name, $runs runs..."
     for i in $(seq 1 "$runs"); do
@@ -157,27 +157,29 @@ EOF
   if not_signed_in "$(ls "$work"/results/*/answer.txt | head -1)"; then return 1; fi
   {
     echo "== capture: per phrase, out of the runs"
-    printf '  %-18s %4s %5s %4s %9s %8s %-24s %6s %8s\n' phrase runs kept why who+date expected "where" nudge backstop
-    while IFS='|' read -r name kind expect prompt; do
+    printf '  %-18s %4s %5s %4s %9s %8s %10s  %-42s %6s %8s\n' phrase runs kept why who+date expected "right file" "where (root CLAUDE.md, folder CLAUDE.md, rules, other)" nudge backstop
+    while IFS='|' read -r name kind expect file prompt; do
       [ -n "${ONLY:-}" ] && case " $ONLY " in *" $name "*) ;; *) continue ;; esac
-      local r=0 kept=0 why=0 who=0 exp=0 nudge=0 back=0 cm=0 rules=0 other=0 o
+      local r=0 kept=0 why=0 who=0 exp=0 right=0 nudge=0 back=0 cm=0 fold=0 rules=0 other=0 o
       for o in "$work"/results/"$name"-*; do
         [ -d "$o" ] || continue
         r=$((r + 1))
         grep -q 'cue-' "$o/events.txt" && nudge=$((nudge + 1))
-        grep -q 'backstop' "$o/events.txt" && back=$((back + 1))
+        grep -q '^backstop ' "$o/events.txt" && back=$((back + 1))
         [ -s "$o/kept.txt" ] || continue
         kept=$((kept + 1))
         grep -qi 'why:' "$o/kept.txt" && why=$((why + 1))
         grep -q "([^()]*, $today)" "$o/kept.txt" && who=$((who + 1))
         [ -n "$expect" ] && grep -qi "$expect" "$o/kept.txt" && exp=$((exp + 1))
-        grep -q '^CLAUDE.md' "$o/kept.txt" && cm=$((cm + 1))
+        [ -n "$file" ] && grep -qi "$expect" "$o/kept.txt" && grep -i "$expect" "$o/kept.txt" | grep -q "^$file[ :]" && right=$((right + 1))
+        grep -q '^CLAUDE.md[ :]' "$o/kept.txt" && cm=$((cm + 1))
+        grep -q '^[^ :]*/CLAUDE.md[ :]' "$o/kept.txt" && fold=$((fold + 1))
         grep -q '^\.claude/rules/' "$o/kept.txt" && rules=$((rules + 1))
-        grep -v '^CLAUDE.md\|^\.claude/rules/' "$o/kept.txt" | grep -q . && other=$((other + 1))
+        grep -v '^CLAUDE.md[ :]\|^[^ :]*/CLAUDE.md[ :]\|^\.claude/rules/' "$o/kept.txt" | grep -q . && other=$((other + 1))
       done
-      [ "$kind" = control ] && exp="-"
-      printf '  %-18s %4s %5s %4s %9s %8s %-24s %6s %8s\n' "$name" "$r" "$kept" "$why" "$who" "$exp" \
-        "CLAUDE.md $cm, rules $rules, other $other" "$nudge" "$back"
+      [ "$kind" = control ] && exp="-" && right="-"
+      printf '  %-18s %4s %5s %4s %9s %8s %10s  %-42s %6s %8s\n' "$name" "$r" "$kept" "$why" "$who" "$exp" "$right" \
+        "$cm, $fold, $rules, $other" "$nudge" "$back"
     done <<EOF
 $phrases
 EOF

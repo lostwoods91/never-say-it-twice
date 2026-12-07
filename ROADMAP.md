@@ -13,18 +13,19 @@ We compared three designs, each against the same six scenarios:
 
 We picked A, plus the best parts of B and C:
 
-- **Memory is ordinary instruction files that Claude Code loads natively.** The root `CLAUDE.md` gets a short managed section, and folder rules go in `.claude/rules/nsit-*.md` with `paths:` frontmatter. If every hook failed, the memory would still load.
+- **Memory is ordinary instruction files that Claude Code loads natively.** The root `CLAUDE.md` gets a short managed section, and folder rules go in a `CLAUDE.md` in that folder, which Claude Code loads when Claude works on files there. If every hook failed, the memory would still load.
 - **The main Claude captures.** It is guided by a `remember` skill, a nudge when the prompt contains decision words, and a one-shot Stop backstop. It writes with Edit, so every change is a normal diff the person accepts.
 - **Hooks are small bash scripts.** They nudge, check every write, end expired rules, catch stale instructions and block repeated breaks. They make no model calls and no network calls. They run on bash 3.2 (macOS), Linux and Git Bash on Windows, with no jq, node or python.
-- **No hook on Read.** Native `paths:` rules already cover reads, and a hook on Read would cost a process start on every file read.
+- **No hook on Read.** Folder `CLAUDE.md` files and native `paths:` rules already cover reads, and a hook on Read would cost a process start on every file read.
 
 ### What it writes, and where (all inside the project)
 
 | What | Where | Loaded by | Git |
 |---|---|---|---|
 | Project-wide facts, commands, lessons | Root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->` (at most 30 lines), or an existing line edited in place | Claude Code at launch | Committed |
-| Folder rules | `.claude/rules/nsit-<topic>.md` with `paths:` | Claude Code, when a matching file is touched | Committed |
-| Task rules (e.g. "when writing release notes…") | `.claude/nsit/tasks.md`, with a `words=` key | Our UserPromptSubmit hook, on a word match | Committed |
+| Folder rules | A `CLAUDE.md` in that folder, e.g. `src/parser/CLAUDE.md`, in a managed section | Claude Code, when Claude reads, writes or edits a file in that folder | Committed |
+| Rules for a file pattern across folders (e.g. `*.sql`) | `.claude/rules/nsit-<topic>.md` with `paths:`. Every write under `.claude/` asks the user for approval | Claude Code, when a matching file is touched | Committed |
+| Task rules (e.g. "when writing release notes…") | Phase 2. Not under `.claude/`, so that writing them doesn't ask for approval | Our UserPromptSubmit hook, on a word match | Committed |
 | Counters and ids only, no free text | `.claude/nsit/state/` (its own `.gitignore` holds `*`) | Our hooks | Ignored |
 | Personal preferences (phase 3) | `CLAUDE.local.md` | Claude Code at launch | Not committed |
 
@@ -32,7 +33,7 @@ Each kept line has two parts:
 - a visible part, "Rule. Why: … (who, date)";
 - a short key comment, for example `<!-- nsit id=gen-ro block=edit:gen/** until=merged:redesign words=release -->`.
 
-Claude Code strips HTML comments before Claude sees an instruction file (spike, 6 Dec). So the key comment is for the hooks only, which read the files themselves, and it costs Claude no tokens. The visible part must say everything Claude needs, conditions included: "until the redesign branch is merged".
+Claude Code strips an HTML comment that sits on a line of its own, but a comment at the end of a line stays visible to Claude (phase 1 `check`, 7 Dec). So the key comment at the end of a rule line costs Claude a few tokens, and Claude can see keys such as `until=`. The `nsit:begin` and `nsit:end` markers sit on their own lines and cost nothing. The visible part must still say everything Claude needs, conditions included: "until the redesign branch is merged".
 
 ### Warn or block
 
@@ -101,7 +102,7 @@ Every reply in the conversation that builds the plugin gets its own new entry in
 - [x] What does the InstructionsLoaded payload contain?
 - [x] Does `CLAUDE.local.md` load under the try-plugin flags? (Yes: InstructionsLoaded reports it, and Claude quoted it.)
 - [x] Does a rule file created mid-session load in the same session? (Yes, when a matching file is read.)
-- [x] Does Claude see HTML comments in `CLAUDE.md`? (No: they are stripped.)
+- [x] Does Claude see HTML comments in `CLAUDE.md`? (A comment on a line of its own is stripped. The phase 1 `check` showed that a comment at the end of a line stays visible.)
 - [x] Is the plugin's `bin/` on PATH for the Bash tool? (Yes: `nsit version` works.)
 - [x] How long does one hook call take in Git Bash, and how fast is `git ls-files` in a large Unreal Engine repo? (See "Timings".)
 
@@ -128,18 +129,18 @@ Capture is the biggest risk, so it comes first.
 
 The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from a signed-in shell (`check`, `capture` and `two-session` modes).
 
-- [ ] Where a key comment can go, checked with a real Claude (`check` mode): at the end of a rule's line, and on a line of its own under a list item, in `CLAUDE.md` and in a rules file.
+- [x] Where a key comment can go, checked with a real Claude (`check` mode): at the end of a rule's line, and on a line of its own under a list item, in `CLAUDE.md` and in a rules file.
 - [x] The line format and the key comment are defined: `- Rule. Why: reason. (Who, YYYY-MM-DD) <!-- nsit id=slug [until=…] [block=…] -->`, one line per rule, with the key comment at the end of the line, so that hooks can read a rule line by line.
 - [x] `remember` skill (`solution/skills/remember/SKILL.md`): what to keep and what not to (never a secret), look for an existing line first, where each kind of rule goes, the format, examples.
 - [x] A SessionStart primer (`lib/hooks.sh`): who (git user name), today's date, where things go, the format. The `check` mode tests whether it reaches Claude, which the spike didn't test.
 - [x] A UserPromptSubmit cue nudge. Cue words come in two tiers: strong ones ("from now on", "instead of", "we moved to", "never edit") and weak ones ("must", "prefer", "until"). Phrases such as "never mind" don't count.
-- [x] A Stop backstop: once per turn, only after a strong cue, when no instruction file was written.
+- [x] A Stop backstop: once per turn, only after a strong cue, when no instruction file was written, and not when Claude's last message already talks about the instruction files (for example a write waiting for approval).
 - [x] After each write to an instruction file, a check of the kept lines' format: "Why", who and date, and the key comment at the end of the line.
-- [ ] A capture test: 6 phrases, 5 `claude -p` runs each, more only if a result is unclear (`capture` mode, built, waiting for a signed-in run):
+- [x] A capture test: 6 phrases, 5 `claude -p` runs each, more only if a result is unclear (`capture` mode; results in "Changes to the plan", 7 Dec):
   - 4 decisions said in passing, one with no cue word ("release notes go in docs/RELEASE.md");
   - 2 control prompts with nothing to remember ("let's fix the failing test", "never mind the date parser idea").
-- [ ] Wording tuned until the "Done when" numbers hold.
-- [ ] Two-session check: say it, start a new session, see it followed (`two-session` mode: session 2 writes a new parser, which must return `Result`).
+- [x] Wording tuned until the "Done when" numbers hold.
+- [x] Two-session check: say it, start a new session, see it followed (`two-session` mode: session 2 writes a new parser, which must return `Result`).
 - [x] README "How it remembers".
 
 ### Phase 2: a minimal version of the other jobs (Sun–Mon)
@@ -150,10 +151,10 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
 - the README sections "what it writes where" and "warn or block" are written.
 
 - [ ] Secret write gate: deny secrets in any kept file, and warn on prompts that contain a token.
-- [ ] S6 block: `block=edit:<glob>` and `block=bash:<regex>` keys; strike, strike, deny. The user's own prompt gives a one-time pass. `block=edit` applies to changing existing files, not to creating new ones: "never edit an existing migration" still allows a new migration.
+- [ ] S6 block: `block=edit:<glob>` and `block=bash:<regex>` keys; strike, strike, deny. The user's own prompt gives a one-time pass. `block=edit` applies to changing existing files, not to creating new ones: "never edit an existing migration" still allows a new migration. Instruction files are never blocked: writing `src/checkout/CLAUDE.md` is not a change to the frozen code.
 - [ ] S4 failure pairing: record only the head of a failing command. When a different form of the command succeeds, nudge Claude to keep the lesson in `CLAUDE.md`. Retrying the identical command never counts as a fix.
 - [ ] S2 expiry and audit: `until=merged:<branch>` and `until=gone:<path>`. Flag backticked paths and `make` / `npm run` targets in instruction files that no longer exist. Check single paths with the builtin `[ -e ]`. Where a whole file list is needed, write `git ls-files` into a file in `state/` and grep that file, never a pipe (see "Timings"). Never walk the folders.
-- [ ] S3 scope: native `paths:` rules, plus task rules matched by word on the prompt.
+- [ ] S3 scope: folder `CLAUDE.md` files and native `paths:` rules, plus task rules matched by word on the prompt. Task rules live outside `.claude/`, because every write there asks for approval.
 - [ ] S5 clean: in-place edits guided by the skill. After a write, warn about package-manager contradictions and exact duplicates.
 
 ### Phase 3: test and tune (Mon–Tue)
@@ -275,6 +276,18 @@ In two large Unreal Engine projects, with about 23,000 and 77,000 tracked files 
   - Blocks use the JSON deny, not exit 2, and every message to Claude is JSON `additionalContext`.
 - **6 Dec, CI.** GitHub Actions runs `tests/run.sh` on Ubuntu, macOS and Windows on every push to main, so bash 3.2, BSD awk and mawk are tested without a Mac at hand.
 - **6 Dec, phase 1 choices.**
-  - Kept rules go in two places for now: the root `CLAUDE.md` section and `.claude/rules/nsit-*.md`. Task rules (`.claude/nsit/tasks.md`) come in phase 2, together with the hook that routes them.
+  - Kept rules go in two places for now: the root `CLAUDE.md` section and folder rules. Task rules come in phase 2, together with the hook that routes them.
   - The key comment goes at the end of the rule's line, whatever the `check` run shows: one line per rule keeps the hooks simple. The check only tells whether the keys cost Claude tokens.
   - The two-session check is scripted (`two-session` mode), not done by hand.
+- **6 Dec, the first capture run.**
+  - Every target was met except the right file. Decisions with a cue word were kept in 4/5, 4/5 and 5/5 runs, and the one with no cue word in 5/5. Control prompts: 0/5. Every kept line had Why, who and date. "use yarn" was replaced in place in 5/5, and session 2 followed session 1 in 2/2.
+  - Claude picked `.claude/rules/nsit-*.md` for folder rules, but Claude Code protects `.claude/`: every write there asks for approval, even in `acceptEdits`, and allow rules don't change that. So folder rules now go in a `CLAUDE.md` in the folder. That file loads when Claude reads, writes or edits a file in the folder, and writing it asks nothing extra. `.claude/rules/` is kept only for patterns across folders.
+  - "Do not use any tools" counted as a strong cue, and the backstop then replaced the `check` session's answer. Task-like phrases ("don't use…", "make sure", "rather than") now only nudge. The backstop also stays quiet when Claude's last message already talks about the instruction files.
+- **7 Dec, the second capture run: phase 1 done.**
+  - Every "Done when" number holds. Kept, out of 5: the parser decision 5 (5 in `src/parser/CLAUDE.md`), the checkout freeze 5 (4 in `src/checkout/CLAUDE.md`), "we moved to pnpm" 5 (edited in place in the root `CLAUDE.md`, no "yarn" left), the phrase with no cue word 5. Every kept line had Why, who and date. Control prompts: no nudge, no backstop, nothing written. Session 2 followed session 1 in 2/2 and named the folder rule it followed.
+  - The one freeze that went to the root `CLAUDE.md` did so because Claude thought creating `src/checkout/CLAUDE.md` would itself break the freeze. The skill now says a folder's `CLAUDE.md` is an instruction file, not frozen code, and phase 2's block never applies to instruction files.
+  - When the user gives no reason, Claude writes "Why: not stated." and asks for one, instead of inventing it.
+  - In half of the control runs Claude said it had saved nothing. The primer and the skill now say: when nothing needs keeping, say nothing about it. The plugin's own name ("never-say-it-twice") no longer counts as the cue "never".
+  - The `check` session: a comment at the end of a line, and an indented comment under a list item, stay visible to Claude; a comment on a line of its own is stripped. The key comment stays at the end of the line.
+  - The backstop never fired: the primer and the nudge were enough. It stays as a safety net.
+  - The runner doesn't record tool calls, so it can't tell whether session 2 read a parser file (loading the folder rule) before writing `date.ts`. The outcome is right either way. Phase 3's two-session plays with `try-plugin` will show it.

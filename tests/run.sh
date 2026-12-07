@@ -144,8 +144,11 @@ cue strong "in db/migrations never edit an existing migration"
 cue strong "we moved to pnpm"
 cue strong "From now on, run the tests with TZ=UTC"
 cue strong "NEVER EDIT gen/ by hand"
-cue strong $'don\xe2\x80\x99t use yarn here'
+cue strong $'we\xe2\x80\x99ve moved to pnpm'
 cue strong "Remember that the staging database is read-only"
+cue weak $'don\xe2\x80\x99t use yarn here'
+cue weak "Do not use any tools. Answer only from your context."
+cue weak "make sure the tests pass"
 cue weak "we must keep the public API stable"
 cue weak "I prefer tabs"
 cue none "let's fix this bug"
@@ -153,6 +156,7 @@ cue none "never mind, use the old one"
 cue none "Release notes go in docs/RELEASE.md"
 cue none "I don't know why the test fails"
 cue none "what does this function do?"
+cue none "what did never-say-it-twice keep in this project?"
 cue_check "Please never edit gen/ again"; check_eq "cue words" "never edit" "$NSIT_CUE_WORDS"
 
 echo "Hooks (lib/hooks.sh)"
@@ -170,7 +174,9 @@ out=$(printf '{"session_id":"s-1","source":"startup"}' | hk SessionStart)
 check_has "primer: SessionStart JSON" '"hookEventName":"SessionStart"' "$out"
 check_has "primer: who is the git user" "Who: Sam Tester (the git user)" "$out"
 check_has "primer: today" "Today: $(date +%Y-%m-%d)" "$out"
-check_has "primer: where things go" ".claude/rules/nsit-<topic>.md" "$out"
+check_has "primer: folder rules" "a CLAUDE.md in that folder (src/parser/CLAUDE.md)" "$out"
+check_has "primer: pattern rules" ".claude/rules/nsit-<topic>.md" "$out"
+check_has "primer: quiet when nothing is kept" "When nothing needs keeping, say nothing about it." "$out"
 out=$(pay prompt "what does this do?" | hk UserPromptSubmit)
 check_eq "no cue: no output" "" "$out"
 if [ -d "$st" ]; then bad "no cue: no state folder"; else ok; fi
@@ -185,6 +191,9 @@ out=$(pay hook_event_name Stop | hk Stop --big)
 check_has "backstop: blocks once" '{"decision":"block","reason":"never-say-it-twice:' "$out"
 out=$(pay hook_event_name Stop | hk Stop --big)
 check_eq "backstop: only once per turn" "" "$out"
+pay prompt "From now on never edit gen/" | hk UserPromptSubmit >/dev/null
+out=$(pay last_assistant_message "Writing .claude/rules/nsit-gen.md needs your approval." | hk Stop --big)
+check_eq "backstop: not when Claude spoke about the instruction files" "" "$out"
 pay prompt "From now on never edit gen/" | hk UserPromptSubmit >/dev/null
 out=$(printf '{"session_id":"s-1","stop_hook_active":true}' | hk Stop --big)
 check_eq "backstop: not when stop_hook_active" "" "$out"

@@ -36,7 +36,8 @@ The plugin makes **no network calls and no model calls of its own**. Its hooks a
 
 When you say something that should still hold next time, even in passing ("let's return `Result` from the parsers instead of throwing, the CLI prints unreadable stack traces"), Claude writes it down in the same turn. It writes into the files Claude Code already loads:
 
-- a rule about one folder goes in `.claude/rules/nsit-<topic>.md`, which loads only when Claude works on files there;
+- a rule about one folder goes in a `CLAUDE.md` in that folder (`src/parser/CLAUDE.md`), which Claude Code loads only when Claude works on files there;
+- a rule for a file pattern across folders (`*.sql`) goes in `.claude/rules/nsit-<topic>.md`. Claude Code asks you to approve every write under `.claude/`, so this one comes with a prompt;
 - anything else goes in a short section of the root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`;
 - a change to an existing instruction ("we moved to pnpm") edits that line in place, so there are never two lines that disagree.
 

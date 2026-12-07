@@ -47,9 +47,9 @@ cue_check() {
   local p=" $1 " rq=$'\xe2\x80\x99' ap b='[^[:alnum:]_]' verbs strong weak excl i=0
   ap="('|$rq)"   # a straight or a curly apostrophe
   verbs="use|run|edit|change|touch|commit|push|call|add|write|modify|delete|remove|merge|import|throw|return|put|store|log|create|rename|move|install|upgrade|bump|deploy|ship|hardcode|skip|disable|enable|build|test|start|keep|leave|forget|check|ask|mock|rely|depend|mix|catch|print"
-  strong="from now on|going forward|from here on|in (the )?future|next time|(always|never) ($verbs)|don$ap?t ever|do not ever|remember (that|to|this)|make sure (to|that|you|we)|keep in mind|instead of|rather than|no longer|anymore|we$ap?re using|we are using|we use|we (have |${ap}ve )?(moved|switched|migrated)|(moved|switched|migrated) (over )?(to|from)|stop using|(don$ap?t|do not) ($verbs)|leave [^ ]+ alone|hands off|the rule is|our convention"
-  weak="always|never|must|mustn$ap?t|prefer|preferred|convention|policy|avoid|only use|until|unless|important"
-  excl="never mind|nevermind|don$ap?t worry|no worries|don$ap?t bother|don$ap?t know|do not know|don$ap?t understand|don$ap?t see|not sure"
+  strong="from now on|going forward|from here on|in (the )?future|next time|(always|never) ($verbs)|don$ap?t ever|do not ever|remember (that|to|this)|keep in mind|instead of|no longer|anymore|we$ap?re using|we are using|we use|we (have |${ap}ve )?(moved|switched|migrated)|(moved|switched|migrated) (over )?(to|from)|stop using|leave [^ ]+ alone|hands off|the rule is|our convention"
+  weak="(don$ap?t|do not) ($verbs)|make sure|rather than|always|never|must|mustn$ap?t|prefer|preferred|convention|policy|avoid|only use|until|unless|important"
+  excl="never-say-it-twice|never mind|nevermind|don$ap?t worry|no worries|don$ap?t bother|don$ap?t know|do not know|don$ap?t understand|don$ap?t see|not sure"
   NSIT_CUE=none NSIT_CUE_WORDS=""
   shopt -s nocasematch
   # Drop phrases that sound like cues but aren't ("never mind").
@@ -131,8 +131,8 @@ When the user says something that should still hold in a later session, record i
 
 Line format: - Rule. Why: reason. ($who, $day) <!-- nsit id=short-slug -->
 Who: $who (the git user). Today: $day.
-Where: a rule about one folder goes in .claude/rules/nsit-<topic>.md with paths: frontmatter; anything else goes in the root CLAUDE.md, between <!-- nsit:begin --> and <!-- nsit:end -->. If it changes an existing instruction, edit that line in place instead of adding one.
-After recording, tell the user in one short line what you kept and where."
+Where: a rule about one folder goes in a CLAUDE.md in that folder (src/parser/CLAUDE.md); a rule for a file pattern across folders goes in .claude/rules/nsit-<topic>.md with paths: frontmatter (the user must approve writes under .claude/); anything else goes in the root CLAUDE.md. Put kept lines between <!-- nsit:begin --> and <!-- nsit:end -->. If it changes an existing instruction, edit that line in place instead of adding one.
+After recording, tell the user in one short line what you kept and where. When nothing needs keeping, say nothing about it."
 }
 
 on_UserPromptSubmit() {
@@ -177,8 +177,13 @@ on_Stop() {
     case $line in strong|weak|none) cue=$line ;; wrote) wrote=1 ;; blocked) blocked=1 ;; esac
   done < "$turn"
   [ "$cue" = strong ] && [ -z "$wrote" ] && [ -z "$blocked" ] || return 0
+  # Claude already spoke about the instruction files (e.g. a write is waiting for approval): it
+  # knows, so don't push it to write somewhere else.
+  if json_str last_assistant_message; then
+    case $REPLY in *CLAUDE.md*|*.claude/rules*|*"never-say-it-twice"*) event backstop-skipped; return 0 ;; esac
+  fi
   printf 'blocked\n' >> "$turn"
   event backstop
-  json_escape "never-say-it-twice: the user's last message sounded like a lasting decision or rule, and no instruction file was updated in this turn. If it does state something that should hold in later sessions, record it now with the never-say-it-twice:remember skill, and tell the user in one line. If it doesn't, just finish, without mentioning this note."
+  json_escape "never-say-it-twice: the user's last message sounded like a lasting decision or rule, and no instruction file was updated in this turn. If it states something that should hold in later sessions, record it now with the never-say-it-twice:remember skill and tell the user in one line. If it doesn't, or if the user still has to approve the write, finish without mentioning this note, and keep your previous answer as it was."
   printf '{"decision":"block","reason":"%s"}\n' "$REPLY"
 }

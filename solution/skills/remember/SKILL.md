@@ -1,11 +1,11 @@
 ---
 name: remember
-description: Record a lasting project decision, convention, correction, lesson or "never do X" rule in the project's instruction files (CLAUDE.md or .claude/rules/), with why, who and date, so it still holds in later sessions. Use it in the same turn whenever the user states something that should outlive this session, even in passing, or asks you to remember something.
+description: Record a lasting project decision, convention, correction, lesson or "never do X" rule in the project's instruction files (the root CLAUDE.md, or a CLAUDE.md in the folder it is about), with why, who and date, so it still holds in later sessions. Use it in the same turn whenever the user states something that should outlive this session, even in passing, or asks you to remember something.
 ---
 
 # Remember a decision
 
-The user said something that should still hold in a later session. Keep it now, in this turn, in the files Claude Code loads by itself. Then tell the user in one short line what you kept and where, for example: `Kept in .claude/rules/nsit-parser.md: parsers return Result<T, ParseError>.`
+The user said something that should still hold in a later session. Keep it now, in this turn, in the files Claude Code loads by itself. Then tell the user in one short line what you kept and where, for example: `Kept in src/parser/CLAUDE.md: parsers return Result<T, ParseError>.` When nothing needs keeping, say nothing about it.
 
 ## Keep, or skip
 
@@ -26,26 +26,37 @@ Skip:
 
 ## First, look for a line on the same topic
 
-Search `CLAUDE.md`, `CLAUDE.local.md` and `.claude/rules/` with Grep. If a line already covers the topic, change that line in place: one topic, one line. Never leave two lines that disagree ("use yarn" and "use pnpm"). Delete a line that no longer holds.
+Search every `CLAUDE.md` (any folder), `CLAUDE.local.md` and `.claude/rules/` with Grep. If a line already covers the topic, change that line in place: one topic, one line. Never leave two lines that disagree ("use yarn" and "use pnpm"). Delete a line that no longer holds.
 
 ## Where it goes
 
 | The rule is about | Write it in |
 |---|---|
-| One folder or one kind of file (`src/parser/`, `db/migrations/`, `*.sql`) | `.claude/rules/nsit-<topic>.md`, with `paths:` frontmatter. Create the file if it doesn't exist. |
+| One folder (`src/parser/`, `db/migrations/`) | A `CLAUDE.md` in that folder, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`. Create the file or the section if missing. Claude Code loads it when you read, write or edit a file in that folder. This holds for a folder that must not be changed too: its `CLAUDE.md` is an instruction file, not part of the frozen code. |
+| A pattern across folders (`*.sql`, `**/*.test.ts`) | `.claude/rules/nsit-<topic>.md`, with `paths:` frontmatter. Claude Code asks the user to approve every write under `.claude/`; that is expected. If they don't approve, put the rule in the root `CLAUDE.md` and say so. |
 | The whole project | The root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`. If the section or the file is missing, create it at the end. |
 | An existing instruction that it changes | That line, wherever it is. |
 
-A new rules file:
+A new `src/parser/CLAUDE.md`:
+
+```markdown
+<!-- nsit:begin -->
+## Rules for src/parser/ (kept by never-say-it-twice)
+
+- Parsers return `Result<T, ParseError>` and never throw. Why: the CLI printed unreadable stack traces. (Sam, 2026-12-03) <!-- nsit id=parser-result -->
+<!-- nsit:end -->
+```
+
+A new rules file, for a pattern across folders:
 
 ```markdown
 ---
 paths:
-  - "src/parser/**"
+  - "**/*.sql"
 ---
-# Parser rules (kept by never-say-it-twice)
+# SQL rules (kept by never-say-it-twice)
 
-- Parsers return `Result<T, ParseError>` and never throw. Why: the CLI printed unreadable stack traces. (Sam, 2026-12-03) <!-- nsit id=parser-result -->
+- Write SQL keywords in upper case. Why: the team's style guide. (Sam, 2026-12-03) <!-- nsit id=sql-case -->
 ```
 
 A new section at the end of the root `CLAUDE.md`:
@@ -77,7 +88,7 @@ One line per rule:
 
 ## Examples
 
-"Leave src/checkout/ alone until the redesign branch is merged", in `.claude/rules/nsit-checkout.md` with `paths: ["src/checkout/**"]`:
+"Leave src/checkout/ alone until the redesign branch is merged", in `src/checkout/CLAUDE.md`:
 
 ```
 - Don't change anything in `src/checkout/` until the `redesign` branch is merged. Why: the redesign rewrites it. (Sam, 2026-12-03) <!-- nsit id=checkout-freeze until=merged:redesign block=edit:src/checkout/** -->
@@ -89,7 +100,7 @@ One line per rule:
 - Install with `pnpm install`; don't use yarn or npm install. Why: the project moved to pnpm. (Sam, 2026-12-03) <!-- nsit id=package-manager -->
 ```
 
-"In db/migrations never edit an existing migration", in `.claude/rules/nsit-migrations.md` with `paths: ["db/migrations/**"]`:
+"In db/migrations never edit an existing migration", in `db/migrations/CLAUDE.md`:
 
 ```
 - Never edit an existing migration in `db/migrations/`; add a new one. Why: applied migrations must not change. (Sam, 2026-12-03) <!-- nsit id=migrations-append-only block=edit:db/migrations/** -->
