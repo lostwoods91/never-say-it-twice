@@ -53,11 +53,11 @@ The comment at the end holds keys for the plugin's hooks, such as `until=merged:
 Four small pieces get Claude to do it:
 
 1. **At session start**, a short note tells Claude who it is working with (the git user), today's date, where things go, and the format.
-2. **When your message sounds like a decision** ("from now on", "we moved to", "never edit…", "instead of"), a one-line nudge reminds Claude to keep it.
+2. **When your message sounds like a decision** ("from now on", "we moved to", "never edit…", "instead of"), a one-line nudge reminds Claude to keep it. A limit on what you just asked ("make the tests pass, but don't change run-tests.sh") is part of that task, not a rule, so it gets no nudge.
 3. **The `remember` skill** has the details: what to keep and what not to, how to find and change an existing line, examples. It never keeps a secret: given a token, Claude keeps only the name of the variable that holds it.
 4. **A backstop.** If your message clearly sounded like a decision and Claude was about to finish without writing anything, the plugin asks it once to record it, or to finish without comment.
 
-After each write to an instruction file, the plugin checks the format of the kept lines and tells Claude what is missing.
+After each write to an instruction file, the plugin checks the format of the kept lines and tells Claude what is missing. When the last kept line of a section is deleted, it asks Claude to delete the empty heading and markers too.
 
 ## What it writes, and where
 
@@ -71,7 +71,7 @@ Everything stays inside your project, in files you can read and review in `git d
 | Rules for a file pattern across folders | `.claude/rules/nsit-<topic>.md`, with `paths:` | Claude Code, when a matching file is touched | Yes |
 | The plugin's own notes | `.claude/nsit/state/` | The plugin's hooks | No: the folder ignores itself |
 
-The plugin's notes are small: session flags, rule ids and paths, strike counts, and the first words of a failed command (`npm test`) with the names of the variables it set (`TZ`, never `UTC`). They never hold your prompts, command output, file contents or rule text.
+The plugin's notes are small: session flags, rule ids and paths, strike counts, and the first words of a failed command (`npm test`) with the names of the variables it set (`TZ`, never `UTC`) and a number computed from its exact form, to tell two forms apart. They never hold your prompts, command output, file contents or rule text.
 
 Some rules carry keys in their comment, which the hooks act on:
 
@@ -87,18 +87,19 @@ At each session start, the plugin also reads every instruction file and tells Cl
 
 After a write to an instruction file, it checks the new lines in the same way.
 
-When a command fails and a different form of it then works (`npm test`, then `TZ=UTC npm test`), the plugin suggests keeping the lesson. So does another command that works with a setting the failed one didn't have (`npm run test:unit` failed, then `TZ=UTC sh run-tests.sh` worked), once per setting. Running the identical command again doesn't count, so a flaky failure teaches nothing. A single call that tries both forms and prints each exit status (`npm test; echo "exit=$?"; TZ=UTC npm test; echo "exit=$?"`) counts too: the plugin reads the `exit=` lines of its output, only in memory. When the same command worked with a new variable, the note names it ("it worked with TZ set") and asks Claude to keep the lesson at once, without asking: that is almost always how the project runs. Other differences, such as a flag, get a conditional note, because `git push` failing and then `git push -u origin x` working is no project rule. A piped command (`npm test | tail`) proves nothing, because its exit status is the last program's, so it never counts as a fix.
+When a command fails and a different form of it then works (`npm test`, then `TZ=UTC npm test`), the plugin suggests keeping the lesson. So does another command that works with a setting the failed one didn't have (`npm run test:unit` failed, then `TZ=UTC sh run-tests.sh` worked), once per setting. Running the identical command again doesn't count, so a flaky failure teaches nothing: once a command has worked unchanged after failing, none of its later failures in that session teach a lesson either. A single call that tries both forms and prints each exit status (`npm test; echo "exit=$?"; TZ=UTC npm test; echo "exit=$?"`) counts too: the plugin reads the `exit=` lines of its output, only in memory. When the same command worked with a new variable, the note names it ("it worked with TZ set") and asks Claude to keep the lesson at once, without asking: that is almost always how the project runs. Other differences, such as a flag, get a conditional note, because `git push` failing and then `git push -u origin x` working is no project rule. A piped command (`npm test | tail`) proves nothing, because its exit status is the last program's, so it never counts as a fix.
 
 A call that tries both forms without printing their status (`npm test; echo "---"; TZ=UTC npm test`) exits 0, so it doesn't show whether the first form failed. The plugin then gives a conditional note, once per command and session: keep the lesson only if the first form failed and the difference is how the project runs it, otherwise ignore the note. `npm test || TZ=UTC npm test` gets the same note, because a call that worked doesn't show whether the second form ran. With `&&` the first form worked, so there is no note.
 
 ## Warn or block
 
-Wrong blocks are worse than missed ones, so only two things block today:
+Wrong blocks are worse than missed ones, so only three things block:
 
 | Blocked | Why |
 |---|---|
 | A secret written into an instruction file: a token, a private key, a URL with a password, a secret-looking `KEY=value`, or a value from your `.env` | A kept secret is shared with everyone who clones the project. Placeholders such as `$TOKEN` or `<your key>` pass. |
 | A `watch=` rule broken for the third time | The first two breaks only warn Claude, with the rule's text. From the third, the plugin denies the edit or the command. |
+| The exact form of a command that failed, after the same command worked with a new variable (`npm test` failed, `TZ=UTC npm test` worked) | It is a precise match, and a warning would let the same failure happen again, in a later session too. It is denied only once, with what worked: run again, it goes ahead. If it then works, the plugin forgets it and tells Claude the earlier failure may have been flaky. Forms are kept for 30 days, at most 20. |
 
 A blocked rule is still yours to override: say so in your own message, naming the target ("fix gen/api.ts anyway"), and the plugin lets it through for that turn. A pass is not a break, so it adds nothing to the count. Asking for the change without a go-ahead word does count: a rule that is broken on request again and again is the rule this guard is for. Creating a new file is never a break: "never edit an existing migration" still lets Claude add a new one. Instruction files are never blocked either.
 
@@ -107,11 +108,36 @@ Everything else is a note to Claude, and the action goes ahead:
 - a stale line, an ended rule, a conflict or a duplicate;
 - a kept line without its why, who or date.
 
+## Extensions and limits
+
+What it doesn't do, or does only in part:
+
+- **A failure hidden by a pipe is unseen.** `npm test 2>&1 | tail` exits with `tail`'s status, so the hooks can't tell that the tests failed. Reading the output for words like FAIL would be guesswork, and adding `set -o pipefail` would change Claude's commands.
+- **PowerShell.** On Windows, when the PowerShell tool is allowed, Claude often uses it. `$env:TZ = "UTC"; npm test` isn't read as a setting, so neither pairing works there. The watches and the secret gate still apply.
+- **Both forms in one call, without exit codes,** get only a conditional note, since the call doesn't show whether the first form failed.
+- **A flaky command that passes before it fails** (pass, fail, then another form passes) can still look like a lesson: the plugin learns that a command is flaky only when it fails and then works unchanged.
+- **Capture depends on Claude.** The hooks remind and check, but the main Claude decides what to keep and writes it. It was measured on the model this was built with; smaller models may keep less.
+- **Secrets are found by shape:** known token formats, a URL with a password, a random-looking value after a secret-looking name, and the values in your `.env` files. A secret with none of these shapes gets through.
+- **`until=` is checked at session start,** not after a `git merge` in the middle of a session.
+- **Watches come only from kept lines.** A rule people wrote by hand ("never edit gen/") is followed by Claude, but the plugin doesn't count its breaks.
+- **Hooks need bash.** On Windows that is Git Bash, which Claude Code needs anyway.
+
+Possible extensions, roughly in order of value:
+
+1. Show a kept rule when your message names its task or folder, before any file is read (`words=` on folder rules too).
+2. Read watches from rules people wrote by hand, such as "never edit … `<path>`" or "don't run `<command>`".
+3. Flag the instruction line whose command just failed as possibly stale.
+4. Checks on running programs, such as a warning before a command-line build while the Unreal Editor is open.
+5. A usage log from Claude Code's InstructionsLoaded event, to retire rules that never matter.
+6. A curator subagent on a small model, for a `/tidy` command that merges and shortens rules.
+7. Team versus personal rules: personal preferences ("I prefer…") in `CLAUDE.local.md`, kept out of git.
+8. A command that proposes adding the plugin to the project's `.claude/settings.json`, so teammates are asked to install it.
+
 ## Development
 
 - `bash tests/run.sh` runs the tests that need no Claude: the JSON readers on every awk found, the hook dispatcher, and every hook on fixture payloads in throwaway git projects. GitHub Actions runs them on Linux, macOS (with its own bash 3.2 and awk) and Windows (Git Bash) on every push to main.
 - `bash tests/time-hooks.sh [project]` times the hooks on this machine. Given a project folder, it also times `git ls-files` there.
-- `bash tests/capture/run-capture.sh` measures capture with a real, signed-in Claude in throwaway projects: how often a decision is kept, where, and in the right format; how often the nudge and the backstop fire when there is nothing to keep; and whether a second session follows the first one's decision. It runs about 35 short sessions on your usage (`RUNS`, `ONLY` and `JOBS` make it smaller or faster). `MODEL` picks the model, for example `MODEL=haiku RUNS=2 bash tests/capture/run-capture.sh capture` for a short run on a smaller model; the report names the model it used.
+- `bash tests/capture/run-capture.sh` measures capture with a real, signed-in Claude in throwaway projects: how often a decision is kept, where, and in the right format; how often the nudge and the backstop fire when there is nothing to keep; and whether a second session follows the first one's decision. It runs about 40 short sessions on your usage (`RUNS`, `ONLY` and `JOBS` make it smaller or faster). `MODEL` picks the model, for example `MODEL=haiku RUNS=2 bash tests/capture/run-capture.sh capture` for a short run on a smaller model; the report names the model it used.
 - `bash tests/e2e/run-scenarios.sh` plays the six scenarios, S4b (S4 with no stale line, so only the pairing can bring the lesson) and a secret, across sessions, with a real, signed-in Claude in throwaway projects. Each check ends with yes, NO, or `--` when an earlier step didn't happen and there is nothing to check. If Claude stops answering (a usage limit, no sign-in), the later sessions are skipped and the summary says which scenarios to run again. It runs about 16 short sessions on your usage.
 - `bash tests/spike/run-spike.sh` checks the hook plumbing with a real, signed-in Claude in a throwaway project. It runs two short sessions on your usage.
 - `NSIT_DEBUG_LOG=<folder>` makes the hooks save every raw payload into that folder. Payloads can hold anything Claude saw, so use it only in throwaway projects and delete the folder afterwards.

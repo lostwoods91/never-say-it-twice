@@ -19,6 +19,7 @@ Keep:
 
 Skip:
 - the task itself ("fix this bug"), and details that only matter for this task;
+- a limit on the task at hand: in "make the tests pass; don't change run-tests.sh", the "don't" is about this task only. Keep it only when the user says it lasts ("never change run-tests.sh", "from now on");
 - a one-off exception to a rule that the user asks for ("edit gen/api.ts directly this time"): make the change, but don't add it to the rule. No "Exception:" lists: the plugin already counts each break of a watched rule. Change the rule only when the user corrects it ("the generator lives in another repo") or says it no longer holds;
 - what the instructions already say;
 - your own guesses: keep only what the user said or confirmed.
@@ -27,7 +28,7 @@ Skip:
 
 ## First, look for a line on the same topic
 
-Search every `CLAUDE.md` (any folder), `CLAUDE.local.md`, `.nsit/tasks.md` and `.claude/rules/` with Grep. If a line already covers the topic, change that line in place: one topic, one line. Never leave two lines that disagree ("use yarn" and "use pnpm"). Delete a line that no longer holds.
+Search every `CLAUDE.md` (any folder), `CLAUDE.local.md`, `.nsit/tasks.md` and `.claude/rules/` with Grep. If a line already covers the topic, change that line in place: one topic, one line. Never leave two lines that disagree ("use yarn" and "use pnpm"). Delete a line that no longer holds. If it was the last kept line of its section, delete the section's heading and its `<!-- nsit:begin -->` and `<!-- nsit:end -->` lines too, and the file if nothing else is left in it.
 
 ## Where it goes
 

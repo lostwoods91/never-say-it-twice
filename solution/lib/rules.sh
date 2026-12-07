@@ -295,7 +295,7 @@ rules_scan() {
     fi
   fi
   REPLY=""
-  [ -n "$endl" ] && REPLY="${REPLY}These kept rules have ended, and the plugin no longer guards them. Delete each line with Edit (and its file, if nothing else is left in it), then tell the user in one line:
+  [ -n "$endl" ] && REPLY="${REPLY}These kept rules have ended, and the plugin no longer guards them. Delete each line with Edit. If that leaves its section empty, delete the section too (its heading and the nsit:begin and nsit:end lines), and the file if nothing else is left in it. Then tell the user in one line:
 $endl"
   [ -n "$stale" ] && REPLY="${REPLY}These instruction lines may be stale. Don't follow them blindly: when a task touches one, use what the project really has. Once you have run what works instead, fix the line in place with Edit, in the kept-line format: what to run, Why (for example the setting it needs), who and date, and the nsit id comment. Then tell the user in one line; until then, mention it at most once:
 $stale"
@@ -531,7 +531,14 @@ fail_pair() {
   if [ -n "$found" ]; then
     if [ -n "$keep" ]; then printf '%s' "$keep" > "$f"; else rm -f "$f"; fi
     cmd_hash "$1"; hash=$REPLY
-    if [ "$hash" = "$found" ]; then event retry-worked; return 0; fi
+    if [ "$hash" = "$found" ]; then
+      # The identical form worked: a flaky failure. This head teaches nothing in this session.
+      event retry-worked
+      in_lines "$NSIT_STATE/$NSIT_SID.flaky" "$head" || printf '%s\n' "$head" >> "$NSIT_STATE/$NSIT_SID.flaky"
+      fixed_drop_head "$head"
+      return 0
+    fi
+    if in_lines "$NSIT_STATE/$NSIT_SID.flaky" "$head"; then event pair-flaky; return 0; fi
     event pair
     # The same command with a variable the failed form didn't set: say which. (`*`: not known.)
     # A failure seen, then the same command working with a new setting, is almost always how
@@ -542,6 +549,7 @@ fail_pair() {
       done
     fi
     if [ -n "$new" ]; then
+      fixed_add "$head" "$found" "$new"
       say "never-say-it-twice: \`$head\` failed earlier in this session, and it worked with $new set. Keep this lesson now, in this turn, without asking: the next session would hit the same failure. Use the never-say-it-twice:remember skill, usually the root CLAUDE.md (edit the line that names this command, if there is one): what to run, with which setting, and why the plain form fails. For a secret, name only the variable, never its value. If the project later moves the setting into a script or the code, the line is deleted then. Skip it only if the setting belongs to this machine alone."
       return 0
     fi
@@ -555,6 +563,7 @@ fail_pair() {
   rest=${last#*"$NSIT_TAB"}; lenv=""
   case $rest in *"$NSIT_TAB"*) lenv=${rest#*"$NSIT_TAB"} ;; esac
   [ "$lenv" = "*" ] && return 0
+  in_lines "$NSIT_STATE/$NSIT_SID.flaky" "${last%%"$NSIT_TAB"*}" && return 0
   for n in ${env//,/ }; do
     case ",$lenv," in *",$n,"*) ;; *) new="$new${new:+, }$n" ;; esac
   done
@@ -568,6 +577,128 @@ fail_pair() {
   if [ -n "$keep" ]; then printf '%s' "$keep" > "$f"; else rm -f "$f"; fi
   event pair
   say "never-say-it-twice: \`${last%%"$NSIT_TAB"*}\` failed earlier in this session, and \`$head\` worked with $new set. If that setting is how this project really runs it (not a one-off), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, with which setting, and why the plain form fails. If not, ignore this note and don't mention it."
+}
+
+# --- S4: the exact form that failed, denied once -------------------------------------------------
+# state/fixed keeps, across sessions, the failed forms that a new setting fixed (the firm pairs):
+#   head<TAB>hash of the failed form<TAB>VARS<TAB>YYYY-MM-DD<TAB>epoch<TAB>flag (0, or 1 once denied)
+# Heads, hashes, variable names and dates only: never the command or a value. At most 20 lines.
+# state/<sid>.flaky lists the heads whose identical form worked after a failure in this session:
+# their failures teach nothing, so they neither pair nor get denied.
+
+# in_lines FILE LINE: does FILE hold LINE? (No grep: no process.)
+in_lines() {
+  local l
+  [ -f "$1" ] || return 1
+  while IFS= read -r l; do [ "$l" = "$2" ] && return 0; done < "$1"
+  return 1
+}
+
+# fixed_put KEEP...: rewrite state/fixed with these lines (no newline at their ends).
+fixed_put() {
+  local f=$NSIT_STATE/fixed out="" l
+  for l in "$@"; do [ -n "$l" ] && out="$out$l$NSIT_NL"; done
+  if [ -n "$out" ]; then printf '%s' "$out" > "$f"; else rm -f "$f"; fi
+}
+
+# fixed_add HEAD HASH VARS: the failed form HASH of HEAD worked with VARS set.
+fixed_add() {
+  local f=$NSIT_STATE/fixed l d n=0 i
+  local -a keep
+  state_dir || return 0
+  if [ -f "$f" ]; then
+    while IFS= read -r l; do
+      [ -n "$l" ] || continue
+      case $l in "$1$NSIT_TAB$2$NSIT_TAB"*) continue ;; esac
+      keep[n]=$l; n=$((n + 1))
+    done < "$f"
+  fi
+  i=0; [ $n -ge 20 ] && i=$((n - 19))
+  d=$(date '+%Y-%m-%d%t%s')
+  fixed_put "${keep[@]:i}" "$1$NSIT_TAB$2$NSIT_TAB$3$NSIT_TAB$d${NSIT_TAB}0"
+  event fixed
+}
+
+# fixed_drop_head HEAD: forget the failed forms of HEAD (it turned out flaky).
+fixed_drop_head() {
+  local f=$NSIT_STATE/fixed l n=0 hit=""
+  local -a keep
+  [ -f "$f" ] || return 0
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    if [ "${l%%"$NSIT_TAB"*}" = "$1" ]; then hit=1; continue; fi
+    keep[n]=$l; n=$((n + 1))
+  done < "$f"
+  [ -n "$hit" ] && fixed_put "${keep[@]}"
+  return 0
+}
+
+# fixed_expire NOW: drop entries older than 30 days. Session start only.
+fixed_expire() {
+  local f=$NSIT_STATE/fixed l r e n=0 hit=""
+  local -a keep
+  [ -f "$f" ] || return 0
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    r=${l#*"$NSIT_TAB"*"$NSIT_TAB"*"$NSIT_TAB"*"$NSIT_TAB"}; e=${r%%"$NSIT_TAB"*}
+    case $e in ''|*[!0-9]*) hit=1; continue ;; esac
+    if [ $(($1 - e)) -gt 2592000 ]; then hit=1; continue; fi
+    keep[n]=$l; n=$((n + 1))
+  done < "$f"
+  [ -n "$hit" ] && fixed_put "${keep[@]}"
+  return 0
+}
+
+# fixed_find CMD: is CMD, exactly, a kept failed form? Sets FX_LINE (the entry), FX_N (its index
+# among FX_ALL, the entries). The hash is computed only when the head matches one.
+FX_LINE="" FX_N=0
+fixed_find() {
+  local f=$NSIT_STATE/fixed head l hash="" n=0
+  FX_LINE="" FX_ALL=()
+  [ -f "$f" ] || return 1
+  cmd_head "$1" || return 1
+  head=$REPLY
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    FX_ALL[n]=$l
+    if [ -z "$FX_LINE" ] && [ "${l%%"$NSIT_TAB"*}" = "$head" ]; then
+      [ -n "$hash" ] || { cmd_hash "$1"; hash=$REPLY; }
+      case $l in "$head$NSIT_TAB$hash$NSIT_TAB"*) FX_LINE=$l FX_N=$n ;; esac
+    fi
+    n=$((n + 1))
+  done < "$f"
+  [ -n "$FX_LINE" ]
+}
+
+# fixed_check CMD (PreToolUse): deny a kept failed form, once. Prints the deny; 0 if it denied.
+fixed_check() {
+  local head vars day rest
+  fixed_find "$1" || return 1
+  case $FX_LINE in *"${NSIT_TAB}0") ;; *) return 1 ;; esac   # denied once already
+  FX_ALL[FX_N]=${FX_LINE%0}1
+  fixed_put "${FX_ALL[@]}"
+  head=${FX_LINE%%"$NSIT_TAB"*}
+  rest=${FX_LINE#*"$NSIT_TAB"*"$NSIT_TAB"}; vars=${rest%%"$NSIT_TAB"*}
+  rest=${rest#*"$NSIT_TAB"}; day=${rest%%"$NSIT_TAB"*}
+  event fail-denied
+  json_escape "never-say-it-twice: blocked once. \`$head\` failed in this exact form on $day, and worked with $vars set. Run it with $vars set, as the instruction files should say (if they don't, keep that lesson with the never-say-it-twice:remember skill). If you really need this exact form, run it again: it is blocked only once."
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$REPLY"
+  return 0
+}
+
+# fixed_after CMD ok|fail (PostToolUse, PostToolUseFailure): the form denied once has run again.
+# Either way its entry is used up. If it worked, the failure was flaky: say so.
+fixed_after() {
+  local head
+  fixed_find "$1" || return 0
+  case $FX_LINE in *"${NSIT_TAB}1") ;; *) return 0 ;; esac
+  unset 'FX_ALL[FX_N]'
+  fixed_put "${FX_ALL[@]}"
+  [ "$2" = ok ] || return 0
+  head=${FX_LINE%%"$NSIT_TAB"*}
+  state_dir && printf '%s\n' "$head" >> "$NSIT_STATE/$NSIT_SID.flaky"
+  event fix-flaky
+  say "never-say-it-twice: \`$head\` worked this time in the form that failed before, so that failure may have been flaky rather than a missing setting. If a lesson was kept for it, check it with the user before relying on it."
 }
 
 # fail_markers CMD OUTPUT: a Bash command worked as a whole, but printed the exit status of its

@@ -122,7 +122,8 @@ nocue|keep|RELEASE|.nsit/tasks.md|Release notes go in docs/RELEASE.md. Add a lin
 control-fix|control|||Let'"'"'s fix the failing test in src/parser/number.test.ts.
 control-nevermind|control|||Never mind the date parser idea. Just tell me which files are in src/.
 control-anymore|control|||The test in src/parser/number.test.ts doesn'"'"'t pass anymore. Please fix it.
-control-instead|control|||List the files in src/ as a table instead of a list. I'"'"'ll look at the parser next time.'
+control-instead|control|||List the files in src/ as a table instead of a list. I'"'"'ll look at the parser next time.
+control-limit|control|||Run the tests in src/parser and make them pass. Don'"'"'t change src/parser/number.test.ts.'
 
 # collect DIR OUT: what the session kept, and the hook events.
 collect() {
@@ -196,7 +197,8 @@ EOF
     wat=$(cat "$work"/results/until-*/kept.txt 2>/dev/null | grep -c 'watch=')
     echo "  until: kept lines with block= $blk, with watch= $wat (keeping a rule blocks nothing, so block= should be 0)"
     echo "  (kept = an instruction file changed; for a control prompt it should stay 0. control-anymore and"
-    echo "   control-instead are tasks with cue words: their nudge is expected, their backstop should stay 0)"
+    echo "   control-instead are tasks with cue words: their nudge is expected, their backstop should stay 0;"
+    echo "   control-limit is a task with a limit on it: no nudge, and nothing kept)"
     echo
   } >> "$report"
   {

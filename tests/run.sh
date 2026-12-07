@@ -163,6 +163,17 @@ cue none "Is Never Say It Twice installed here?"
 cue strong "never-say-it-twice: from now on run the tests with TZ=UTC"
 cue weak "with never-say-it-twice on, we must keep the API stable"
 cue_check "Please never edit gen/ again"; check_eq "cue words" "never edit" "$NSIT_CUE_WORDS"
+# A "don't" that limits the request it follows is part of the task.
+cue none "Run the tests and make them pass. Don't change run-tests.sh"
+cue none "Add a parser for dates in src/parser/date.ts. Don't change other files."
+cue none "Fix the bug, but don't touch gen/"
+cue none "Can you update the docs? Don't commit yet."
+cue weak "Please don't push to main"
+cue weak "We don't use yarn here"
+cue weak "The CI is slow. Don't push on Fridays."
+cue weak "Fix the bug. Don't edit gen/, it must stay generated"
+cue weak "Let's return Result<T, ParseError> from the parser functions instead of throwing. Don't change any code yet."
+cue strong "Fix it and don't ever edit gen/ again"
 
 echo "Hooks (lib/hooks.sh)"
 proj=$(mktemp -d 2>/dev/null || mktemp -d -t nsit)
@@ -221,6 +232,20 @@ check_has "format: counts bad lines" "3 kept line(s) in .claude/rules/nsit-gen.m
 check_has "format: no Why" 'line 5: no \"Why:\"' "$out"
 check_has "format: comment alone" "line 7: the key comment is on a line of its own" "$out"
 check_has "format: no who/date (last line, no newline)" 'line 8: no \"(who, YYYY-MM-DD)\"' "$out"
+if [[ $out == *"has no rules left"* ]]; then bad "format: a file with no section is not an empty section"; else ok; fi
+# The last kept line deleted: its heading and markers go too.
+mkdir -p "$proj/src/checkout"
+printf '<!-- nsit:begin -->\n## Rules for src/checkout/ (kept by never-say-it-twice)\n\n<!-- nsit:end -->\n' > "$proj/src/checkout/CLAUDE.md"
+out=$(printf '{"session_id":"s-1","tool_name":"Edit","tool_input":{"file_path":"%s/src/checkout/CLAUDE.md"}}' "$proj" | hk PostToolUse --big)
+check_has "empty section: delete its heading and markers" "the kept section in src/checkout/CLAUDE.md has no rules left" "$out"
+if [[ $out == *"not in the format"* ]]; then bad "empty section: no format complaint"; else ok; fi
+printf '# Checkout\n\n<!-- nsit:begin -->\n## Rules\n\n- Keep it. Why: x. (Sam, 2026-12-06) <!-- nsit id=k -->\n<!-- nsit:end -->\n' > "$proj/src/checkout/CLAUDE.md"
+out=$(printf '{"session_id":"s-1","tool_name":"Edit","tool_input":{"file_path":"%s/src/checkout/CLAUDE.md"}}' "$proj" | hk PostToolUse --big)
+check_eq "a section with a rule: no note" "" "$out"
+printf '<!-- nsit:begin -->\n## A\n<!-- nsit:end -->\n<!-- nsit:begin -->\n- Bad line. <!-- nsit id=z -->\n<!-- nsit:end -->\n' > "$proj/src/checkout/CLAUDE.md"
+out=$(printf '{"session_id":"s-1","tool_name":"Edit","tool_input":{"file_path":"%s/src/checkout/CLAUDE.md"}}' "$proj" | hk PostToolUse --big)
+check_has "empty section and a bad line: both said (bad line)" "1 kept line(s) in src/checkout/CLAUDE.md are not in the format" "$out"
+check_has "empty section and a bad line: both said (empty)" "has no rules left" "$out"
 for p in 'C:/Users/dev/proj/CLAUDE.md' '/home/dev/proj/sub/CLAUDE.md' 'C:/p/CLAUDE.local.md' 'C:/p/.claude/rules/nsit-x.md' '/p/AGENTS.md' '/p/.claude/nsit/tasks.md'; do
   if is_instruction "$p"; then ok; else bad "is an instruction file: $p"; fi
 done
@@ -444,6 +469,13 @@ case $(cat "$st2"/* 2>/dev/null) in *hunter2*) bad "failure: no output reaches t
 out=$(tp Bash command "npm test" | h2 PostToolUse --big)
 check_eq "failure: an identical retry that works is no lesson" "" "$out"
 check_eq "failure: and it is forgotten" "no" "$([ -f "$st2/s-2.fail" ] && echo yes || echo no)"
+check_eq "flaky: the head is noted as flaky" "npm test" "$(cat "$st2/s-2.flaky" 2>/dev/null)"
+tp Bash command "npm test" | sed 's/"tool_input"/"error":"Exit code 1","tool_input"/' | h2 PostToolUseFailure --big
+out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
+check_eq "flaky: once it passed unchanged, a new form teaches nothing" "" "$out"
+check_eq "flaky: and nothing is kept to deny" "no" "$([ -f "$st2/fixed" ] && echo yes || echo no)"
+check_eq "flaky: event" "1" "$(events_of pair-flaky)"
+rm -f "$st2/s-2.flaky" "$st2/s-2.fail"   # from here, a session where it never passed unchanged
 tp Bash command "npm test" | sed 's/"tool_input"/"error":"Exit code 1","tool_input"/' | h2 PostToolUseFailure --big
 out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
 check_has "failure: a different form that works nudges" 'npm test` failed earlier in this session' "$out"
@@ -514,6 +546,12 @@ out=$(tpo 'npm test; echo $?; TZ=UTC npm test; echo $?' "boom
 1
 ok
 0" | h2 PostToolUse --big)
+check_eq "markers: a flaky command's later fix teaches nothing" "" "$out"
+rm -f "$st2/s-2.flaky" "$st2/s-2.fail"   # again a session where it never passed unchanged
+out=$(tpo 'npm test; echo $?; TZ=UTC npm test; echo $?' "boom
+1
+ok
+0" | h2 PostToolUse --big)
 check_has "markers: a bare echo \$? is read too" 'npm test` failed earlier' "$out"
 out=$(tpo 'npm test; echo "exit=$?"; export TZ=UTC; npm test; echo "exit=$?"' "exit=1
 exit=0" | h2 PostToolUse --big)
@@ -567,6 +605,66 @@ check_has "shape: a failure kept from an earlier call pairs firmly" 'npm run e2e
 case $(cat "$st2/s-2.shape" 2>/dev/null) in *UTC*|*'---'*) bad "shape: the session file holds only command heads" ;; *) ok ;; esac
 cmd_head "npm run test:unit; echo x"; check_eq "command head: ends at ;" "npm run test:unit" "$REPLY"
 cmd_head "npm test|tail -3"; check_eq "command head: ends at |" "npm test" "$REPLY"
+
+# S4, the exact failed form: denied once in a later session, when a new setting fixed it.
+fails() { tp Bash command "$1" | sed "s/\"s-2\"/\"$2\"/; s/\"tool_input\"/\"error\":\"Exit code 1\",\"tool_input\"/" | h2 PostToolUseFailure --big; }
+works() { tp Bash command "$1" | sed "s/\"s-2\"/\"$2\"/" | h2 PostToolUse --big; }
+pre() { tp Bash command "$1" | sed "s/\"s-2\"/\"$2\"/" | h2 PreToolUse; }
+rm -f "$st2/fixed" "$st2"/*.fail "$st2"/*.flaky
+fails "npm run test:unit" s-2
+works "TZ=UTC npm run test:unit" s-2 >/dev/null
+check_eq "fixed: a firm fix keeps the failed form" "1" "$(grep -c . "$st2/fixed" 2>/dev/null)"
+check_has "fixed: head and variable name" "npm run test:unit	" "$(cat "$st2/fixed" 2>/dev/null)"
+check_has "fixed: the variable's name" "	TZ	$(date +%Y-%m-%d)	" "$(cat "$st2/fixed" 2>/dev/null)"
+case $(cat "$st2/fixed" 2>/dev/null) in *UTC*) bad "fixed: no value reaches the state" ;; *) ok ;; esac
+fails "npm run lint" s-2
+works "npm run lint -- --fix" s-2 >/dev/null
+check_eq "fixed: a conditional pair keeps nothing to deny" "1" "$(grep -c . "$st2/fixed" 2>/dev/null)"
+out=$(pre "TZ=UTC npm run test:unit" s-3)
+check_eq "fixed: the working form is never denied" "" "$out"
+out=$(pre "npm run test:unit -- --ci" s-3)
+check_eq "fixed: another form is never denied" "" "$out"
+n=$(events_of fail-denied)
+out=$(pre "npm run test:unit" s-3)
+check_has "fixed: the failed form is denied in a later session" '"permissionDecision":"deny"' "$out"
+check_has "fixed: the deny says what worked" 'failed in this exact form on '"$(date +%Y-%m-%d)"', and worked with TZ set' "$out"
+check_has "fixed: the deny says it is only once" "it is blocked only once" "$out"
+check_eq "fixed: deny event" "$((n + 1))" "$(events_of fail-denied)"
+out=$(pre "npm run test:unit" s-3)
+check_eq "fixed: denied only once" "" "$out"
+fails "npm run test:unit" s-3
+check_eq "fixed: failing again uses the entry up" "no" "$([ -f "$st2/fixed" ] && echo yes || echo no)"
+# The denied form, run again, works: the failure was flaky.
+rm -f "$st2"/*.fail
+fails "npm run test:unit" s-4
+works "TZ=UTC npm run test:unit" s-4 >/dev/null
+pre "npm run test:unit" s-5 >/dev/null
+n=$(events_of fix-flaky)
+out=$(works "npm run test:unit" s-5)
+check_has "fixed: the failed form working after the deny is called flaky" "that failure may have been flaky" "$out"
+check_eq "fixed: and the entry is dropped" "no" "$([ -f "$st2/fixed" ] && echo yes || echo no)"
+check_eq "fixed: flaky event" "$((n + 1))" "$(events_of fix-flaky)"
+fails "npm run test:unit" s-5
+out=$(works "TZ=UTC npm run test:unit" s-5)
+check_eq "fixed: in that session, a later fix teaches nothing" "" "$out"
+# An identical retry that works drops the kept form of that command.
+fails "npm run test:unit" s-6
+works "TZ=UTC npm run test:unit" s-6 >/dev/null
+fails "npm run test:unit" s-7
+works "npm run test:unit" s-7 >/dev/null
+check_eq "fixed: an identical retry that works drops the kept form" "no" "$([ -f "$st2/fixed" ] && echo yes || echo no)"
+# At most 20 forms, the oldest dropped; older than 30 days expire at session start.
+now=$(date +%s)
+: > "$st2/fixed"
+for i in $(seq 1 20); do printf 'tool%s\t%s\tX\t2026-12-01\t%s\t0\n' "$i" "$i" "$now" >> "$st2/fixed"; done
+fails "npm run test:unit" s-8
+works "TZ=UTC npm run test:unit" s-8 >/dev/null
+check_eq "fixed: at most 20 forms" "20" "$(grep -c . "$st2/fixed")"
+if grep -q '^tool1	' "$st2/fixed"; then bad "fixed: the oldest is dropped"; else ok; fi
+printf 'old\t1\tX\t2026-01-01\t%s\t0\nnew\t2\tX\t2026-12-01\t%s\t0\n' "$((now - 40 * 86400))" "$now" > "$st2/fixed"
+printf '{"session_id":"s-9","source":"startup"}' | h2 SessionStart >/dev/null
+check_eq "fixed: older than 30 days expire" "new" "$(cut -f1 "$st2/fixed")"
+rm -f "$st2/fixed" "$st2"/*.fail "$st2"/*.flaky
 
 # S3: task rules, shown when a message uses their words.
 mkdir -p "$p2/.nsit"

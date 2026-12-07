@@ -7,10 +7,11 @@
 #                       when it holds a secret; shows the task rules its words match; notes a
 #                       "go ahead anyway" for a watched rule.
 #   PreToolUse          denies a secret written into an instruction file; counts breaks of watch=
-#                       rules: warns twice, then denies.
-#   PostToolUse         after a write to an instruction file: the format of kept lines, conflicts
-#                       and duplicates, and the indexes. After a command that worked: a different
-#                       form of one that failed? Nudge to keep the lesson.
+#                       rules: warns twice, then denies; denies once the exact form of a command
+#                       that failed before a new setting fixed it.
+#   PostToolUse         after a write to an instruction file: the format of kept lines, empty kept
+#                       sections, conflicts and duplicates, and the indexes. After a command that
+#                       worked: a different form of one that failed? Nudge to keep the lesson.
 #   PostToolUseFailure  notes the head of a failed command (never its output).
 #   Stop                once per turn: a strong cue, and no instruction file written? Ask Claude to
 #                       record it now, or to finish without comment.
@@ -69,9 +70,42 @@ cue_check() {
     NSIT_CUE=strong NSIT_CUE_WORDS=${BASH_REMATCH[1]}
   elif [[ $p =~ $re_weak ]]; then
     NSIT_CUE=weak NSIT_CUE_WORDS=${BASH_REMATCH[1]}
+    # A "don't + verb" right after a request limits that request ("Run the tests and make them
+    # pass. Don't change run-tests.sh"): it is part of the task, so drop it and look again.
+    case $NSIT_CUE_WORDS in [Dd][Oo]*) task_limits "$p" "$re_weak" "$b" "$ap" "$verbs" ;; esac
   fi
   shopt -u nocasematch
   NSIT_CUE_WORDS=${NSIT_CUE_WORDS:0:40}
+}
+
+# task_limits PROMPT RE_WEAK B AP VERBS: called by cue_check (nocasematch on) when the weak cue is
+# a "don't + verb". Drops each "don't + verb" whose sentence or clause before it is a request
+# ("Run the tests, but don't change run-tests.sh"), then sets NSIT_CUE from what is left. One that
+# opens the message, or follows a statement ("The CI is slow. Don't push on Fridays."), stays.
+task_limits() {
+  local q=$1 re_weak=$2 b=$3 ap=$4 nl=$'\n' pre lead m i=0 dropped="" req re_dont re_req
+  req="run|fix|make|add|write|update|change|create|build|test|implement|refactor|rename|move|remove|delete|check|look|find|show|list|explain|help|try|install|commit|push|review|read|edit|clean|format|convert|generate|set|bump|upgrade|port|rewrite|finish|tell|give|draft|prepare|go|get|put|start|open|close|merge|deploy|debug|investigate|figure"
+  re_dont="$b(don$ap?t|do not) ($5)$b"
+  re_req="^[[:space:]]*((please|pls|can you|could you|would you|let$ap?s|lets|now|then|ok|okay|and|also)[[:space:],]+)*($req)($b|$)"
+  while [[ $q =~ $re_dont ]] && [ $i -lt 10 ]; do
+    i=$((i + 1))
+    m=${BASH_REMATCH[0]}
+    pre=${q%%"$m"*}
+    pre=${pre%"${pre##*[![:space:]]}"}
+    pre=${pre%[,;:]}
+    pre=${pre%[[:space:]][Aa][Nn][Dd]}; pre=${pre%[[:space:]][Bb][Uu][Tt]}
+    pre=${pre%"${pre##*[![:space:].!?]}"}
+    lead=${pre##*[.!?][[:space:]]}   # the last sentence: a dot in `date.ts` doesn't end one
+    lead=${lead##*[\;$nl]}
+    [[ $lead =~ $re_req ]] || break
+    q=${q/"$m"/ } dropped=1
+  done
+  [ -n "$dropped" ] || return 0
+  if [[ $q =~ $re_weak ]]; then
+    NSIT_CUE=weak NSIT_CUE_WORDS=${BASH_REMATCH[1]}
+  else
+    NSIT_CUE=none NSIT_CUE_WORDS=""
+  fi
 }
 
 # is_instruction PATH: is this a file Claude Code loads as instructions?
@@ -110,15 +144,20 @@ say() { [ -n "$1" ] && NSIT_SAY="${NSIT_SAY:+$NSIT_SAY
 }$1"; return 0; }
 say_out() { [ -n "$NSIT_SAY" ] && json_context "$1" "$NSIT_SAY"; return 0; }
 
-# check_format FILE: are the kept lines (those with an nsit key comment) in the format?
-# Returns 0 if they are; otherwise 1, with the message for Claude in REPLY.
+# check_format FILE: are the kept lines (those with an nsit key comment) in the format, and does
+# every kept section still hold one? Returns 0 if so; otherwise 1, with the message in REPLY.
 check_format() {
-  local f=$1 n=0 count=0 line miss bad="" rel
+  local f=$1 n=0 count=0 line miss bad="" rel sec="" kept=0 empty=""
   local re_who='\(([^()]+), ([0-9]{4}-[0-9]{2}-[0-9]{2})\)' re_alone='^[[:space:]]*<!--'
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
-    case $line in *"nsit id="*) ;; *) continue ;; esac
+    case $line in
+      *"nsit id="*) kept=$((kept + 1)) ;;
+      *"<!-- nsit:begin -->"*) sec=1 kept=0; continue ;;
+      *"<!-- nsit:end -->"*) [ -n "$sec" ] && [ $kept -eq 0 ] && empty=1; sec=""; continue ;;
+      *) continue ;;
+    esac
     line=${line%$'\r'}
     miss=""
     if [[ $line =~ $re_alone ]]; then
@@ -132,18 +171,22 @@ check_format() {
     [ $count -le 5 ] && bad="$bad
 - line $n: $miss"
   done < "$f"
-  [ $count -eq 0 ] && return 0
+  [ $count -eq 0 ] && [ -z "$empty" ] && return 0
   rel=${f#"$NSIT_PROJECT"/}
-  REPLY="never-say-it-twice: $count kept line(s) in $rel are not in the format:$bad
+  REPLY=""
+  [ $count -gt 0 ] && REPLY="never-say-it-twice: $count kept line(s) in $rel are not in the format:$bad
 Each kept line is: - Rule. Why: reason. (Who, YYYY-MM-DD) <!-- nsit id=short-slug -->
 Fix them with Edit."
+  [ -n "$empty" ] && REPLY="${REPLY:+$REPLY
+
+}never-say-it-twice: the kept section in $rel has no rules left. Delete it with Edit: its heading and the <!-- nsit:begin --> and <!-- nsit:end --> lines. If nothing else is left in the file, delete the file."
   return 1
 }
 
 # cleanup_state: drop flags of old sessions, keep the event counts short. Session start only.
 cleanup_state() {
   [ -d "$NSIT_STATE" ] || return 0
-  find "$NSIT_STATE" \( -name '*.turn' -o -name '*.fail' -o -name '*.shape' \) -mtime +1 -exec rm -f {} + 2>/dev/null
+  find "$NSIT_STATE" \( -name '*.turn' -o -name '*.fail' -o -name '*.shape' -o -name '*.flaky' \) -mtime +1 -exec rm -f {} + 2>/dev/null
   local f=$NSIT_STATE/events n
   [ -f "$f" ] || return 0
   n=$(wc -l < "$f" 2>/dev/null)
@@ -152,17 +195,19 @@ cleanup_state() {
 }
 
 on_SessionStart() {
-  local who day
+  local who day now
   nsit_project
   nsit_sid
   who=$(git -C "$NSIT_PROJECT" config user.name 2>/dev/null)
   [ -n "$who" ] || who=${USER:-${USERNAME:-}}
   [ -n "$who" ] || who="the user"
-  day=$(date +%Y-%m-%d)
+  day=$(date '+%Y-%m-%d %s')
+  now=${day#* } day=${day%% *}
   cleanup_state
+  [ -f "$NSIT_STATE/fixed" ] && nsit_lib rules && fixed_expire "$now"
   say "never-say-it-twice is on in this project: what the team decides is kept in the project's instruction files, so nobody has to say it twice.
 
-When the user says something that should still hold in a later session, record it in this same turn, before you finish, even if it was said in passing: a decision or convention, a correction to an existing instruction, a lesson from a failure, something that must never happen, or a rule that lasts until some event. Use the never-say-it-twice:remember skill. Don't record the task itself, what the instructions already say, or any secret (token, password, key, a URL with a password).
+When the user says something that should still hold in a later session, record it in this same turn, before you finish, even if it was said in passing: a decision or convention, a correction to an existing instruction, a lesson from a failure, something that must never happen, or a rule that lasts until some event. Use the never-say-it-twice:remember skill. Don't record the task itself, a limit on the task at hand (\"make the tests pass; don't change run-tests.sh\"), what the instructions already say, or any secret (token, password, key, a URL with a password).
 
 Line format: - Rule. Why: reason. ($who, $day) <!-- nsit id=short-slug -->
 Who: $who (the git user). Today: $day.
@@ -203,7 +248,7 @@ on_UserPromptSubmit() {
     printf '%s\n%s' "$NSIT_CUE" "${passes:+$passes$NSIT_NL}" > "$turn"
     [ "$NSIT_CUE" = none ] || event "cue-$NSIT_CUE"
   fi
-  [ "$NSIT_CUE" = none ] || say "never-say-it-twice: this message may state something that should still hold in later sessions (it says \"$NSIT_CUE_WORDS\"). If it does, record it in this turn with the never-say-it-twice:remember skill. If it is only a task, ignore this note and don't mention it."
+  [ "$NSIT_CUE" = none ] || say "never-say-it-twice: this message may state something that should still hold in later sessions (it says \"$NSIT_CUE_WORDS\"). If it does, record it in this turn with the never-say-it-twice:remember skill. If it is only a task, or a limit on this task (\"don't change X\" while doing it), ignore this note and don't mention it."
   say_out UserPromptSubmit
 }
 
@@ -261,11 +306,14 @@ on_PreToolUse() {
       nsit_sid
       nsit_lib rules && watch_check edit "$rel" ;;
     Bash|PowerShell)
-      [ -f "$NSIT_STATE/watch" ] || return 0
+      [ -f "$NSIT_STATE/watch" ] || [ -f "$NSIT_STATE/fixed" ] || return 0
       json_str command || return 0
       text=$REPLY
       nsit_sid
-      nsit_lib rules && watch_check bash "$text" ;;
+      nsit_lib rules || return 0
+      # The exact form that failed, before a new setting fixed it: denied once.
+      [ -f "$NSIT_STATE/fixed" ] && fixed_check "$text" && return 0
+      [ -f "$NSIT_STATE/watch" ] && watch_check bash "$text" ;;
   esac
   return 0
 }
@@ -281,8 +329,10 @@ on_PostToolUse() {
       local cmd=$REPLY done=""
       nsit_project
       nsit_sid
+      # A form denied once, run again, worked: that failure was flaky.
+      [ -f "$NSIT_STATE/fixed" ] && nsit_lib rules && fixed_after "$cmd" ok
       if [ ! -f "$NSIT_STATE/$NSIT_SID.fail" ]; then
-        case $cmd in *'$?'*|*';'*|*'||'*|*$'\n'*) ;; *) return 0 ;; esac
+        case $cmd in *'$?'*|*';'*|*'||'*|*$'\n'*) ;; *) say_out PostToolUse; return 0 ;; esac
       fi
       nsit_lib rules || return 0
       case $cmd in *'$?'*)
@@ -326,7 +376,9 @@ on_PostToolUseFailure() {
   local cmd=$REPLY
   nsit_project
   nsit_sid
-  nsit_lib rules && fail_record "$cmd"
+  nsit_lib rules || return 0
+  [ -f "$NSIT_STATE/fixed" ] && fixed_after "$cmd" fail
+  fail_record "$cmd"
   return 0
 }
 
