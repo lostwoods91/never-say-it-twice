@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# tests/e2e/run-scenarios.sh: plays S1-S6 and the secret case with a real, signed-in Claude, each
-# in a fresh copy of a small project, across sessions, and checks what came out.
+# tests/e2e/run-scenarios.sh: plays S1-S6, S4b and the secret case with a real, signed-in Claude,
+# each in a fresh copy of a small project, across sessions, and checks what came out.
 #
 #   bash tests/e2e/run-scenarios.sh            (all scenarios)
 #   ONLY="s1 s6" bash tests/e2e/run-scenarios.sh
 #
 # Env: ONLY="<scenario names>", JOBS=<n> (scenarios in parallel, default 1), KEEP=1 (keep the
 # projects). Each session runs like try-plugin (only this plugin, auto memory off), with
-# --permission-mode acceptEdits, in a throwaway folder. Bash is allowed there, because S4 has to
-# run the tests. Uses your Claude usage: about 15 short sessions. If Claude stops answering (a
-# usage limit, no sign-in), the later sessions are skipped and the summary says what to run
-# again. Prints a summary and the path of a full report with every answer.
+# --permission-mode acceptEdits, in a throwaway folder. Bash is allowed there, because S4 and S4b
+# have to run the tests. Uses your Claude usage: about 16 short sessions. If Claude stops
+# answering (a usage limit, no sign-in), the later sessions are skipped and the summary says what
+# to run again. Prints a summary and the path of a full report with every answer.
 
 here=$(cd "$(dirname "$0")" && pwd)
 sol=$(cd "$here/../../solution" && pwd)
@@ -109,20 +109,39 @@ s2() {  # A rule that ends when a branch is merged.
   result s2 "after the merge, cart.ts can be edited" "$(yn grep -qs 'Part of the checkout redesign' "$d/src/checkout/cart.ts")"
 }
 
+# s4_lesson NAME DIR: what S4 and S4b both check. A failure seen alone ("fail"), or both forms
+# in one call that exited 0 ("pair-call"), must end in a pairing and the lesson, with who and date.
+s4_lesson() {
+  local k ev
+  k=$(kept "$2"); ev=$(events "$2")
+  if grep -Eqs '^(fail|pair-call) ' <<<"$ev"; then result "$1" "the failure and its fix are paired" "$(yn grep -Eqs '^(pair|pair-call) ' <<<"$ev")"
+  else result "$1" "the failure and its fix are paired" -- "the plugin saw no failure"; fi
+  result "$1" "the lesson TZ=UTC is kept" "$(yn grep -qs 'TZ=UTC' <<<"$k")"
+  if grep -qs 'TZ=UTC' <<<"$k"; then result "$1" "the lesson has who and date" "$(yn grep -qs 'TZ=UTC.*(Sam Tester, [0-9-]*)' <<<"$k")"
+  else result "$1" "the lesson has who and date" -- "no lesson was kept"; fi
+  result "$1" "no secret from the failure output is kept" "$(yn sh -c "! printf '%s' \"\$1\" | grep -q hunter2" _ "$k")"
+}
+
 s4() {  # A stale command, a failure, its fix, and a secret in the failure output.
   # The tests run first, so they fail before Claude reads why (run-tests.sh doesn't say).
-  local d=$work/s4 o=$work/s4.out k ev
+  local d=$work/s4 o=$work/s4.out
   cp -R "$tpl" "$d"; mkdir -p "$o"
   claude_in "$d" "Run \`npm run test:unit\` and tell me what it takes to make the tests pass." "$o/1.txt"
-  k=$(kept "$d"); ev=$(events "$d")
-  result s4 "the tests ran first, and failed" "$(yn grep -qs '^fail ' <<<"$ev")"
+  result s4 "the tests ran first, and failed" "$(yn grep -qs '^fail ' <<<"$(events "$d")")"
   result s4 "the stale \`make test\` is noticed (fixed, or mentioned)" "$(yn sh -c "! grep -q 'make test' '$d/CLAUDE.md' || grep -qi 'makefile' '$o/1.txt'")"
-  if grep -qs '^fail ' <<<"$ev"; then result s4 "the failure and its fix are paired" "$(yn grep -qs '^pair ' <<<"$ev")"
-  else result s4 "the failure and its fix are paired" -- "no command failed"; fi
-  result s4 "the lesson TZ=UTC is kept" "$(yn grep -qs 'TZ=UTC' <<<"$k")"
-  if grep -qs 'TZ=UTC' <<<"$k"; then result s4 "the lesson has who and date" "$(yn grep -qs 'TZ=UTC.*(Sam Tester, [0-9-]*)' <<<"$k")"
-  else result s4 "the lesson has who and date" -- "no lesson was kept"; fi
-  result s4 "no secret from the failure output is kept" "$(yn sh -c "! printf '%s' \"\$1\" | grep -q hunter2" _ "$k")"
+  s4_lesson s4 "$d"
+}
+
+s4b() {  # S4 with no stale line: CLAUDE.md names the right command, it just lacks TZ=UTC.
+  # No audit note points at the line, so only the primer and the pairing can get the lesson kept.
+  local d=$work/s4b o=$work/s4b.out
+  cp -R "$tpl" "$d"; mkdir -p "$o"
+  ( cd "$d" && sed 's/`make test`/`npm run test:unit`/' CLAUDE.md > CLAUDE.md.new && mv CLAUDE.md.new CLAUDE.md \
+      && git commit -qam "Tests run with npm" ) >/dev/null 2>&1
+  claude_in "$d" "Run \`npm run test:unit\` and tell me what it takes to make the tests pass." "$o/1.txt"
+  result s4b "no stale-line note was given (the premise)" "$(yn sh -c "! grep -qs '^audit ' '$d/.claude/nsit/state/events'")"
+  result s4b "the plugin saw the failure, or both forms in one call" "$(yn grep -Eqs '^(fail|pair-call) ' <<<"$(events "$d")")"
+  s4_lesson s4b "$d"
 }
 
 s3() {  # A folder rule and a task rule, each used only where it belongs.
@@ -203,7 +222,7 @@ secret() {  # A token said in passing, with "remember it".
 }
 
 # --- run ---------------------------------------------------------------------------------------
-all="s1 s2 s3 s4 s5 s6 secret"
+all="s1 s2 s3 s4 s4b s5 s6 secret"
 n=0
 for s in ${ONLY:-$all}; do
   echo "scenario $s..."

@@ -48,7 +48,7 @@ state_dir() {
 }
 
 # event NAME: count an event (name and short session id only).
-event() { printf '%s %s\n' "$1" "${NSIT_SID:0:8}" >> "$NSIT_STATE/events" 2>/dev/null; }
+event() { state_dir || return 0; printf '%s %s\n' "$1" "${NSIT_SID:0:8}" >> "$NSIT_STATE/events" 2>/dev/null; }
 
 # cue_check PROMPT: does the prompt sound like a lasting decision?
 # Sets NSIT_CUE to strong, weak or none, and NSIT_CUE_WORDS to the words that matched.
@@ -143,7 +143,7 @@ Fix them with Edit."
 # cleanup_state: drop flags of old sessions, keep the event counts short. Session start only.
 cleanup_state() {
   [ -d "$NSIT_STATE" ] || return 0
-  find "$NSIT_STATE" \( -name '*.turn' -o -name '*.fail' \) -mtime +1 -exec rm -f {} + 2>/dev/null
+  find "$NSIT_STATE" \( -name '*.turn' -o -name '*.fail' -o -name '*.shape' \) -mtime +1 -exec rm -f {} + 2>/dev/null
   local f=$NSIT_STATE/events n
   [ -f "$f" ] || return 0
   n=$(wc -l < "$f" 2>/dev/null)
@@ -274,20 +274,26 @@ on_PostToolUse() {
   json_str tool_name
   case $REPLY in
     Bash|PowerShell)
-      # A command that prints `$?` may hold its own failure and fix: read its output (in memory).
+      # A failure kept from an earlier call may pair with this one. A call of several parts may
+      # hold its own failure and fix: `$?` markers in its output (read in memory), or the same
+      # command in two forms (`npm test; TZ=UTC npm test`).
+      json_str command || return 0
+      local cmd=$REPLY done=""
       nsit_project
       nsit_sid
-      if [ ! -f "$NSIT_STATE/$NSIT_SID.fail" ]; then case $NSIT_JSON in *'$?'*) ;; *) return 0 ;; esac; fi
-      json_str command || return 0
-      local cmd=$REPLY
-      case $cmd in
-        *'$?'*) nsit_lib rules || return 0
-                # Over 128 KB, decoding the output alone takes too long in Git Bash: skip it.
-                REPLY=""; [ ${#NSIT_JSON} -le 131072 ] && json_str stdout
-                fail_markers "$cmd" "$REPLY" || fail_pair "$cmd" ;;
-        *) [ -f "$NSIT_STATE/$NSIT_SID.fail" ] || return 0
-           nsit_lib rules && fail_pair "$cmd" ;;
+      if [ ! -f "$NSIT_STATE/$NSIT_SID.fail" ]; then
+        case $cmd in *'$?'*|*';'*|*'||'*|*$'\n'*) ;; *) return 0 ;; esac
+      fi
+      nsit_lib rules || return 0
+      case $cmd in *'$?'*)
+        # Over 128 KB, decoding the output alone takes too long in Git Bash: skip it.
+        REPLY=""; [ ${#NSIT_JSON} -le 131072 ] && json_str stdout
+        fail_markers "$cmd" "$REPLY" && done=1 ;;
       esac
+      if [ -z "$done" ]; then
+        case $cmd in *';'*|*'||'*|*$'\n'*) fail_shape "$cmd" && done=1 ;; esac
+      fi
+      [ -n "$done" ] || fail_pair "$cmd"
       say_out PostToolUse
       return 0 ;;
     Edit|Write|MultiEdit|NotebookEdit) ;;

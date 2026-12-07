@@ -345,6 +345,14 @@ check_has "index: watch" "gen-ro" "$(cat "$st2/watch" 2>/dev/null)"
 case $(cat "$st2/watch" 2>/dev/null) in *legacy*) bad "index: an ended rule is not watched" ;; *) ok ;; esac
 check_has "index: ended" "legacy" "$(cat "$st2/ended" 2>/dev/null)"
 check_eq "state stays out of git" "" "$(git -C "$p2" status --porcelain --untracked-files=all)"
+p3=$(mktemp -d 2>/dev/null || mktemp -d -t nsit3)
+git -C "$p3" init -q && git -C "$p3" config core.autocrlf false && printf -- '- Run the tests with `make test`.\n' > "$p3/CLAUDE.md" && git -C "$p3" add -A && git -C "$p3" -c user.name=x -c user.email=x@example.com commit -qm init
+out=$(printf '{"session_id":"s-3","source":"startup"}' | env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$p3" "$BASH" "$sol/bin/nsit" hook SessionStart 2>&1)
+check_has "audit: in a project with no state yet" '`make test`, but there is no Makefile' "$out"
+case $out in *"No such file"*) bad "audit: no error when the state folder is new" "$out" ;; *) ok ;; esac
+check_eq "audit: counted in a project with no state yet" "1" "$(grep -c '^audit ' "$p3/.claude/nsit/state/events" 2>/dev/null)"
+check_eq "audit: a new state folder stays out of git" "" "$(git -C "$p3" status --porcelain --untracked-files=all)"
+rm -rf "$p3"
 
 # S6: break, break, block. strikes_of ID: the count kept for a rule ("" for none).
 strikes_of() { awk -F'\t' -v id="$1" '$1 == id { print $2 }' "$st2/strikes" 2>/dev/null; }
@@ -439,6 +447,7 @@ check_eq "failure: and it is forgotten" "no" "$([ -f "$st2/s-2.fail" ] && echo y
 tp Bash command "npm test" | sed 's/"tool_input"/"error":"Exit code 1","tool_input"/' | h2 PostToolUseFailure --big
 out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
 check_has "failure: a different form that works nudges" 'npm test` failed earlier in this session' "$out"
+check_has "failure: the same command with a new setting says which" 'npm test` failed earlier in this session, and it worked with TZ set' "$out"
 out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
 check_eq "failure: once" "" "$out"
 tp Bash command "npm run build" | h2 PostToolUseFailure --big
@@ -462,6 +471,13 @@ tp Bash command "NODE_ENV=test npm test" | h2 PostToolUseFailure --big
 out=$(tp Bash command "NODE_ENV=test npm run test:unit" | h2 PostToolUse --big)
 check_eq "failure: a variable the failure set too is no lesson" "" "$out"
 rm -f "$st2/s-2.fail"
+tp Bash command "npm test" | h2 PostToolUseFailure --big
+out=$(tp Bash command "npm test --runInBand" | h2 PostToolUse --big)
+check_has "failure: the same command with a flag is a different form" 'npm test` failed earlier in this session, and this different form of it worked' "$out"
+tp Bash command "TZ=UTC npm test" | h2 PostToolUseFailure --big
+out=$(tp Bash command "TZ=UTC npm test --runInBand" | h2 PostToolUse --big)
+check_has "failure: a setting the failed form had too is not named as the fix" 'this different form of it worked' "$out"
+rm -f "$st2/s-2.fail"
 out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
 check_eq "failure: a setting with no failure before is no lesson" "" "$out"
 tp Bash command "sh a.sh" | h2 PostToolUseFailure --big
@@ -479,7 +495,7 @@ env: DATABASE_URL=postgres://admin:hunter2${at}db/app
 exit=1
 PASS 3 tests
 exit=0" | h2 PostToolUse --big)
-check_has "markers: a failure and its fix in one command nudge" '`npm run test:unit` failed earlier in this session, and this different form of it worked' "$out"
+check_has "markers: a failure and its fix in one command nudge" '`npm run test:unit` failed earlier in this session, and it worked with TZ set' "$out"
 check_eq "markers: the failed part is counted as a failure" "$((n + 1))" "$(events_of fail)"
 case $(cat "$st2"/* 2>/dev/null) in *hunter2*|*UTC*) bad "markers: no output and no value reaches the state" ;; *) ok ;; esac
 n=$(events_of retry-worked)
@@ -514,6 +530,35 @@ check_has "failure: and the failure is still there" "npm test" "$(cat "$st2/s-2.
 rm -f "$st2/s-2.fail"
 out=$(tpo 'test $? -eq 0 && echo fine' "fine" | h2 PostToolUse --big)
 check_eq "markers: \$? with no marker in the output is nothing" "" "$out"
+# S4 by the call's shape: the same command in two forms in one call, with no exit codes.
+rm -f "$st2/s-2.fail" "$st2/s-2.shape"; n=$(events_of pair-call)
+out=$(tpo 'npm run test:unit; echo "---"; TZ=UTC npm run test:unit' "FAIL x
+---
+PASS 3 tests" | h2 PostToolUse --big)
+check_has "shape: both forms in one call nudge, with an if" 'this call ran `npm run test:unit`, then `npm run test:unit` with TZ set, and the call worked. If the first form failed' "$out"
+check_eq "shape: logged as a pair in one call" "$((n + 1))" "$(events_of pair-call)"
+out=$(tpo 'npm run test:unit; TZ=UTC npm run test:unit' "PASS" | h2 PostToolUse --big)
+check_eq "shape: once per command and session" "" "$out"
+out=$(tpo 'npm test || TZ=UTC npm test' "ok" | h2 PostToolUse --big)
+check_has "shape: || nudges too" 'then `npm test` with TZ set' "$out"
+out=$(tpo 'make build && make build -j1' "ok" | h2 PostToolUse --big)
+check_eq "shape: joined by && only, the first form worked: no lesson" "" "$out"
+out=$(tpo 'make build; echo --- && make build -j1' "ok" | h2 PostToolUse --big)
+check_has "shape: an echo joined by ; in between breaks the && chain" 'then `make build` in a different form' "$out"
+out=$(tpo 'npm run lint; TZ=UTC sh run-tests.sh' "ok" | h2 PostToolUse --big)
+check_has "shape: another command just before, run with a new setting" 'this call ran `npm run lint`, then `sh run-tests.sh` with TZ set' "$out"
+out=$(tpo 'pytest; pytest' "ok" | h2 PostToolUse --big)
+check_eq "shape: the same form twice is no lesson" "" "$out"
+out=$(tpo 'go test ./...; GOFLAGS=-count=1 go test ./... | tail -3' "ok" | h2 PostToolUse --big)
+check_eq "shape: a piped last form shows nothing" "" "$out"
+out=$(tpo 'cargo test; RUST_LOG=1 cargo test; echo done' "ok" | h2 PostToolUse --big)
+check_eq "shape: a part after the last form, joined by ;, hides its status" "" "$out"
+out=$(tpo 'ls; cat package.json' "{}" | h2 PostToolUse --big)
+check_eq "shape: two different commands with no setting are nothing" "" "$out"
+tp Bash command "npm run e2e" | sed 's/"tool_input"/"error":"Exit code 1","tool_input"/' | h2 PostToolUseFailure --big
+out=$(tpo 'cat run-tests.sh; CI=1 npm run e2e' "ok" | h2 PostToolUse --big)
+check_has "shape: a failure kept from an earlier call pairs firmly" 'npm run e2e` failed earlier in this session' "$out"
+case $(cat "$st2/s-2.shape" 2>/dev/null) in *UTC*|*'---'*) bad "shape: the session file holds only command heads" ;; *) ok ;; esac
 cmd_head "npm run test:unit; echo x"; check_eq "command head: ends at ;" "npm run test:unit" "$REPLY"
 cmd_head "npm test|tail -3"; check_eq "command head: ends at |" "npm test" "$REPLY"
 

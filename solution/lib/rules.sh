@@ -522,7 +522,9 @@ fail_pair() {
   head=$REPLY env=$NSIT_CMD_ENV
   while IFS= read -r l; do
     [ -n "$l" ] || continue
-    if [ "${l%%"$NSIT_TAB"*}" = "$head" ]; then rest=${l#*"$NSIT_TAB"}; found=${rest%%"$NSIT_TAB"*}
+    if [ "${l%%"$NSIT_TAB"*}" = "$head" ]; then
+      rest=${l#*"$NSIT_TAB"}; found=${rest%%"$NSIT_TAB"*} lenv=""
+      case $rest in *"$NSIT_TAB"*) lenv=${rest#*"$NSIT_TAB"} ;; esac
     else keep="$keep$l$NSIT_NL"; last=$l
     fi
   done < "$f"
@@ -531,6 +533,16 @@ fail_pair() {
     cmd_hash "$1"; hash=$REPLY
     if [ "$hash" = "$found" ]; then event retry-worked; return 0; fi
     event pair
+    # The same command with a variable the failed form didn't set: say which. (`*`: not known.)
+    if [ "$lenv" != "*" ]; then
+      for n in ${env//,/ }; do
+        case ",$lenv," in *",$n,"*) ;; *) new="$new${new:+, }$n" ;; esac
+      done
+    fi
+    if [ -n "$new" ]; then
+      say "never-say-it-twice: \`$head\` failed earlier in this session, and it worked with $new set. If that setting is how this project really runs it (not a one-off), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, with which setting, and why the plain form fails. If not, ignore this note and don't mention it."
+      return 0
+    fi
     say "never-say-it-twice: \`$head\` failed earlier in this session, and this different form of it worked. If the difference is how this project really works (an environment variable, a flag, a folder, a step to run first), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, and why the plain form fails. If the earlier failure was a one-off, ignore this note and don't mention it."
     return 0
   fi
@@ -610,6 +622,81 @@ fail_markers() {
     [ -n "${parts[i]}" ] || continue
     if [ "${codes[i]}" != 0 ]; then fail_record "${parts[i]}"; else fail_pair "${parts[i]}"; fi
   done
+  return 0
+}
+
+# fail_shape CMD: a call that worked ran a command in two forms, the new form last:
+# `npm test; echo ---; TZ=UTC npm test`, or with `||` or a newline between them. Without exit
+# codes, the first form's result is unknown, so the nudge says "if". It is skipped when only &&
+# joins the two (the first then worked) or when the last part is piped. The last part also pairs
+# with a failure kept from an earlier call. Once per command and session ($sid.shape).
+# Succeeds if it handled the call.
+fail_shape() {
+  local s=$1 sep=$'\037' amp=$'\036' seg pre="" k=0 i q qh qe qx ph pe p="" what="" n new f l
+  local brk="" trail=""
+  local -a parts joined
+  # joined[i]: part i ran only because the one before it worked (&&). An echo, cd or export
+  # part in between keeps that only if it was joined by && too.
+  s=${s//&&/$sep$amp}; s=${s//||/$sep}; s=${s//;/$sep}; s=${s//$'\n'/$sep}
+  s="$s$sep"
+  while [ -n "$s" ]; do
+    seg=${s%%"$sep"*}; s=${s#*"$sep"}
+    n=""; case $seg in "$amp"*) n=1; seg=${seg#"$amp"} ;; esac
+    seg=${seg#"${seg%%[![:space:]]*}"}; seg=${seg%"${seg##*[![:space:]]}"}
+    case $seg in
+      '') continue ;;
+      echo|echo[[:space:]]*|printf[[:space:]]*|cd|cd[[:space:]]*|export[[:space:]]*=*)
+        case $seg in export*) pre="$pre$seg; " ;; esac
+        if [ -z "$n" ]; then brk=1; [ $k -gt 0 ] && trail=1; fi
+        continue ;;
+    esac
+    [ -n "$brk" ] && n=""
+    parts[k]="$pre$seg" joined[k]=$n; k=$((k + 1)) brk="" trail=""
+  done
+  # After the last form, a part joined by ; (`TZ=UTC npm test; echo done`): the call's status
+  # is that part's, so it doesn't show that the last form worked.
+  [ $k -ge 2 ] && [ -z "$trail" ] || return 1
+  q=$((k - 1))
+  case ${parts[q]} in *'|'*) return 1 ;; esac
+  cmd_head "${parts[q]}" || return 1
+  qh=$REPLY qe=$NSIT_CMD_ENV
+  # A failure of this command kept from an earlier call: a sure pair.
+  f=$NSIT_STATE/$NSIT_SID.fail
+  if [ -f "$f" ]; then
+    while IFS= read -r l; do
+      [ "${l%%"$NSIT_TAB"*}" = "$qh" ] && { fail_pair "${parts[q]}"; return 0; }
+    done < "$f"
+  fi
+  cmd_hash "${parts[q]}"; qx=$REPLY
+  for ((i = q - 1; i >= 0; i--)); do
+    cmd_head "${parts[i]}" || continue
+    [ "$REPLY" = "$qh" ] || continue
+    cmd_hash "${parts[i]}"; [ "$REPLY" = "$qx" ] && return 1   # the same form twice
+    p=$i; break
+  done
+  if [ -z "$p" ]; then
+    # Another command just before it, which the last one runs with a new setting.
+    [ -n "$qe" ] || return 1
+    p=$((q - 1))
+    cmd_head "${parts[p]}" || return 1
+    pe=$NSIT_CMD_ENV new=""
+    for n in ${qe//,/ }; do case ",$pe," in *",$n,"*) ;; *) new="$new${new:+, }$n" ;; esac; done
+    [ -n "$new" ] || return 1
+    ph=$REPLY what="with $new set"
+  else
+    ph=$qh
+    cmd_head "${parts[p]}"; pe=$NSIT_CMD_ENV new=""
+    for n in ${qe//,/ }; do case ",$pe," in *",$n,"*) ;; *) new="$new${new:+, }$n" ;; esac; done
+    what="in a different form"; [ -n "$new" ] && what="with $new set"
+  fi
+  # Only && from the first form to the last: the first one worked, so there is no lesson.
+  n=""; for ((i = p + 1; i <= q; i++)); do [ -n "${joined[i]}" ] || n=1; done
+  [ -n "$n" ] || return 1
+  f=$NSIT_STATE/$NSIT_SID.shape
+  [ -f "$f" ] && grep -qxF "$qh" "$f" 2>/dev/null && return 0
+  state_dir && printf '%s\n' "$qh" >> "$f"
+  event pair-call
+  say "never-say-it-twice: this call ran \`$ph\`, then \`$qh\` $what, and the call worked. If the first form failed and the difference is how this project really runs it (an environment variable, a flag, a step), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, and why the plain form fails. If the first form worked too, or it was a one-off, ignore this note and don't mention it."
   return 0
 }
 

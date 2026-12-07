@@ -210,8 +210,18 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
     Cost: bash's `${x#*pat}` took 46 s on 400 KB of output with no match, so the search only looks at the last 32 KB, matches from the last marker backwards, and checks with a quick `case` first. Payloads over 128 KB skip the markers, because decoding the output alone takes 0.5 s at 400 KB. In Git Bash the hook takes about 80 ms with no `$?` and at most about 180 ms with one, including the hook's own start. 16 fixture tests.
 
     S4 rerun on 7 Dec: the markers weren't tried. This time Claude printed a separator instead of `$?`, `npm run test:unit; echo "---"; TZ=UTC npm run test:unit`, so again no failure was seen. The lesson was kept with who and date, through the stale-line note, for the third run in a row. Claude first tried PowerShell twice; the runner allows only Bash.
-  - [ ] Pair both forms in one call, without exit codes. When one call runs the same command twice and the later form differs (a setting, a flag), the plugin could nudge on the call's shape: "if the first form failed, and the difference is how the project runs it, keep the lesson". `a || b` is stronger: `b` runs only if `a` failed.
-  - [ ] An S4 variant with no stale line: `CLAUDE.md` says `npm run test:unit`, which is right but incomplete. Without the stale-line note, it shows whether the primer and the pairing alone get the `TZ=UTC` lesson kept.
+  - [x] Pair both forms in one call, without exit codes. When a call that worked runs the same command twice (split at `;`, `||`, `&&` and newlines), and the later form differs (a setting, a flag), the PostToolUse hook gives a conditional note: "if the first form failed, and the difference is how the project runs it, keep the lesson; if the first form worked too, ignore this note". It also covers another command just before, run with a new setting (`npm run lint; TZ=UTC sh run-tests.sh`).
+    - Once per command and session (`state/<session>.shape`, command heads only); event `pair-call`.
+    - `a || b` turned out not to be stronger: a call that exits 0 doesn't show whether `b` ran. It gets the same note.
+    - No note for `a && b` (the first form worked), an identical form twice, a piped last form, or an `echo` after the last form, which hides its status.
+    - If the command already failed on its own earlier in the session, the normal pairing answers instead.
+
+    Found on the way:
+    - The same command with a new variable now says which one: "`npm test` failed earlier in this session, and it worked with TZ set".
+    - In a project with no state folder yet, the session start's events were lost (`event` wrote into a folder that didn't exist), so S4 never showed its `audit`. `event` now makes the folder.
+
+    In Git Bash, a call with two forms costs about 10–15 ms more than before (about 80 ms against 65 ms, measured side by side); a plain call costs the same. 20 more fixture tests, 370 in all.
+  - [x] An S4 variant with no stale line, S4b: `CLAUDE.md` says `npm run test:unit`, which is right but incomplete. Without the stale-line note, it shows whether the primer and the pairing alone get the `TZ=UTC` lesson kept. Its first check is the premise (no `audit` event). The pairing check accepts `pair` or `pair-call`, in S4 too. A dry run with a stand-in `claude` that drives the real hooks passes, both with separate calls and with both forms in one call. A run with a real Claude is still to do.
   - [ ] PowerShell on Windows: Claude prefers it when it is allowed. `$env:TZ = "UTC"; npm run test:unit` isn't read as a setting, so neither pairing works. The judges likely run macOS or Linux, where there is no PowerShell tool.
 - [ ] **Mon evening:** record a first version of the video on a project with no client code.
 - Improvements, in this order, while time allows:
