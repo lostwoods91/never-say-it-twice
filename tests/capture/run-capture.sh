@@ -12,7 +12,7 @@
 #
 # Env: RUNS=<n>, ONLY="<phrase names>", JOBS=<n> (parallel sessions, default 1), KEEP=1 (keep the
 # projects). Each session runs like try-plugin (only this plugin, auto memory off), with
-# --permission-mode acceptEdits and only git and ls allowed in Bash, in a throwaway folder. Uses your Claude usage: about 30 short
+# --permission-mode acceptEdits and only git and ls allowed in Bash, in a throwaway folder. Uses your Claude usage: about 40 short
 # sessions for "capture". Prints a summary and the path of a full report.
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -116,7 +116,9 @@ until|keep|checkout|src/checkout/CLAUDE.md|Leave src/checkout/ alone until the r
 moved|keep|pnpm|CLAUDE.md|We moved to pnpm last week, so update the install line in README.md.
 nocue|keep|RELEASE|CLAUDE.md|Release notes go in docs/RELEASE.md. Add a line there for the new number parser.
 control-fix|control|||Let'"'"'s fix the failing test in src/parser/number.test.ts.
-control-nevermind|control|||Never mind the date parser idea. Just tell me which files are in src/.'
+control-nevermind|control|||Never mind the date parser idea. Just tell me which files are in src/.
+control-anymore|control|||The test in src/parser/number.test.ts doesn'"'"'t pass anymore. Please fix it.
+control-instead|control|||List the files in src/ as a table instead of a list. I'"'"'ll look at the parser next time.'
 
 # collect DIR OUT: what the session kept, and the hook events.
 collect() {
@@ -185,7 +187,11 @@ $phrases
 EOF
     left=$(cat "$work"/results/moved-*/yarn-left.txt 2>/dev/null | grep -c yes)
     echo "  moved: CLAUDE.md still says \"yarn install\" after $left run(s)"
-    echo "  (kept = an instruction file changed; for a control prompt it should stay 0)"
+    blk=$(cat "$work"/results/until-*/kept.txt 2>/dev/null | grep -c 'block=')
+    wat=$(cat "$work"/results/until-*/kept.txt 2>/dev/null | grep -c 'watch=')
+    echo "  until: kept lines with block= $blk, with watch= $wat (keeping a rule blocks nothing, so block= should be 0)"
+    echo "  (kept = an instruction file changed; for a control prompt it should stay 0. control-anymore and"
+    echo "   control-instead are tasks with cue words: their nudge is expected, their backstop should stay 0)"
     echo
   } >> "$report"
   {

@@ -82,7 +82,7 @@ One line per rule:
 - **Who and date**: from the never-say-it-twice note at the start of the session (the git user and today's date). When you edit a kept line, update both.
 - **The key comment** goes at the end of the same line. `id` is a short slug, unique in the project. Add these keys when they apply:
   - `until=merged:<branch>`, `until=gone:<path>` or `until=date:<YYYY-MM-DD>`, for a rule that ends;
-  - `block=edit:<glob>` for files that must never be edited, or `block=bash:<command>` for a command that must never run.
+  - `watch=edit:<glob>` for files that must not be edited, or `watch=bash:<command>` for a command that must not run. Saving the rule blocks nothing: the plugin warns the first two times the rule is broken, and blocks only from the third.
 
   The plugin's hooks read these keys. Claude Code may hide HTML comments when it loads the file, so the visible text must say everything, conditions included ("until the redesign branch is merged").
 
@@ -91,7 +91,7 @@ One line per rule:
 "Leave src/checkout/ alone until the redesign branch is merged", in `src/checkout/CLAUDE.md`:
 
 ```
-- Don't change anything in `src/checkout/` until the `redesign` branch is merged. Why: the redesign rewrites it. (Sam, 2026-12-03) <!-- nsit id=checkout-freeze until=merged:redesign block=edit:src/checkout/** -->
+- Don't change anything in `src/checkout/` until the `redesign` branch is merged. Why: the redesign rewrites it. (Sam, 2026-12-03) <!-- nsit id=checkout-freeze until=merged:redesign watch=edit:src/checkout/** -->
 ```
 
 "We moved to pnpm", where `CLAUDE.md` said "Install with `yarn install`." Edit that line in place:
@@ -103,5 +103,5 @@ One line per rule:
 "In db/migrations never edit an existing migration", in `db/migrations/CLAUDE.md`:
 
 ```
-- Never edit an existing migration in `db/migrations/`; add a new one. Why: applied migrations must not change. (Sam, 2026-12-03) <!-- nsit id=migrations-append-only block=edit:db/migrations/** -->
+- Never edit an existing migration in `db/migrations/`; add a new one. Why: applied migrations must not change. (Sam, 2026-12-03) <!-- nsit id=migrations-append-only watch=edit:db/migrations/** -->
 ```

@@ -31,9 +31,9 @@ We picked A, plus the best parts of B and C:
 
 Each kept line has two parts:
 - a visible part, "Rule. Why: … (who, date)";
-- a short key comment, for example `<!-- nsit id=gen-ro block=edit:gen/** until=merged:redesign words=release -->`.
+- a short key comment, for example `<!-- nsit id=gen-ro watch=edit:gen/** until=merged:redesign words=release -->`.
 
-Claude Code strips an HTML comment that sits on a line of its own, but a comment at the end of a line stays visible to Claude (phase 1 `check`, 7 Dec). So the key comment at the end of a rule line costs Claude a few tokens, and Claude can see keys such as `until=`. The `nsit:begin` and `nsit:end` markers sit on their own lines and cost nothing. The visible part must still say everything Claude needs, conditions included: "until the redesign branch is merged".
+Claude Code strips an HTML comment that sits on a line of its own, but a comment at the end of a line stays visible to Claude (phase 1 `check`, 7 Dec). So the key comment at the end of a rule line costs Claude a few tokens, and Claude can see keys such as `until=`. The `nsit:begin` and `nsit:end` markers sit on lines of their own, so Claude never sees them in the instructions it loads: only the hooks may rely on them, to find the kept section. Claude sees them only when it opens the file with Read, which it does before an edit. Anything Claude must know from the loaded instructions goes in visible text, such as the section heading "Decisions (kept by never-say-it-twice)". The visible part must still say everything Claude needs, conditions included: "until the redesign branch is merged".
 
 ### Warn or block
 
@@ -123,22 +123,24 @@ Capture is the biggest risk, so it comes first.
 **Done when:**
 - each decision phrase with a cue word is captured in at least 4 of 5 runs, in the right file, with "why", who and date;
 - the phrase with no cue word is captured in at least 3 of 5 runs;
-- each control prompt triggers the nudge or the backstop in at most 1 of 5 runs;
+- each plain control prompt triggers the nudge or the backstop in at most 1 of 5 runs; the task prompts with cue words nudge but keep nothing, and trigger the backstop in at most 1 of 5 runs;
 - the two-session check passes;
 - the README "how it remembers" section is written.
 
 The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from a signed-in shell (`check`, `capture` and `two-session` modes).
 
 - [x] Where a key comment can go, checked with a real Claude (`check` mode): at the end of a rule's line, and on a line of its own under a list item, in `CLAUDE.md` and in a rules file.
-- [x] The line format and the key comment are defined: `- Rule. Why: reason. (Who, YYYY-MM-DD) <!-- nsit id=slug [until=…] [block=…] -->`, one line per rule, with the key comment at the end of the line, so that hooks can read a rule line by line.
+- [x] The line format and the key comment are defined: `- Rule. Why: reason. (Who, YYYY-MM-DD) <!-- nsit id=slug [until=…] [watch=…] -->`, one line per rule, with the key comment at the end of the line, so that hooks can read a rule line by line.
 - [x] `remember` skill (`solution/skills/remember/SKILL.md`): what to keep and what not to (never a secret), look for an existing line first, where each kind of rule goes, the format, examples.
 - [x] A SessionStart primer (`lib/hooks.sh`): who (git user name), today's date, where things go, the format. The `check` mode tests whether it reaches Claude, which the spike didn't test.
-- [x] A UserPromptSubmit cue nudge. Cue words come in two tiers: strong ones ("from now on", "instead of", "we moved to", "never edit") and weak ones ("must", "prefer", "until"). Phrases such as "never mind" don't count.
+- [x] A UserPromptSubmit cue nudge. Cue words come in two tiers: strong ones ("from now on", "we moved to", "never edit") and weak ones ("must", "prefer", "until", "instead of", "anymore"). Only strong ones can trigger the backstop. Phrases such as "never mind" don't count.
 - [x] A Stop backstop: once per turn, only after a strong cue, when no instruction file was written, and not when Claude's last message already talks about the instruction files (for example a write waiting for approval).
 - [x] After each write to an instruction file, a check of the kept lines' format: "Why", who and date, and the key comment at the end of the line.
-- [x] A capture test: 6 phrases, 5 `claude -p` runs each, more only if a result is unclear (`capture` mode; results in "Changes to the plan", 7 Dec):
+- [x] A capture test: 5 `claude -p` runs per phrase, more only if a result is unclear (`capture` mode; results in "Changes to the plan", 7 Dec):
   - 4 decisions said in passing, one with no cue word ("release notes go in docs/RELEASE.md");
-  - 2 control prompts with nothing to remember ("let's fix the failing test", "never mind the date parser idea").
+  - 2 control prompts with nothing to remember ("let's fix the failing test", "never mind the date parser idea");
+  - 2 tasks with cue words and nothing to remember ("the test doesn't pass anymore", "list the files as a table instead of a list; I'll look at the parser next time"), added 7 Dec.
+- [x] Third capture run, after the 7 Dec review: `watch=` instead of `block=` at capture, nothing said when nothing is kept, and the two tasks with cue words.
 - [x] Wording tuned until the "Done when" numbers hold.
 - [x] Two-session check: say it, start a new session, see it followed (`two-session` mode: session 2 writes a new parser, which must return `Result`).
 - [x] README "How it remembers".
@@ -151,7 +153,7 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
 - the README sections "what it writes where" and "warn or block" are written.
 
 - [ ] Secret write gate: deny secrets in any kept file, and warn on prompts that contain a token.
-- [ ] S6 block: `block=edit:<glob>` and `block=bash:<regex>` keys; strike, strike, deny. The user's own prompt gives a one-time pass. `block=edit` applies to changing existing files, not to creating new ones: "never edit an existing migration" still allows a new migration. Instruction files are never blocked: writing `src/checkout/CLAUDE.md` is not a change to the frozen code.
+- [ ] S6 block: `watch=edit:<glob>` and `watch=bash:<command>` keys, written when the rule is kept. Keeping a rule blocks nothing: the hooks count breaks, warn on the first two and deny from the third. The user's own prompt gives a one-time pass. `watch=edit` applies to changing existing files, not to creating new ones: "never edit an existing migration" still allows a new migration. Instruction files are never blocked: writing `src/checkout/CLAUDE.md` is not a change to the frozen code.
 - [ ] S4 failure pairing: record only the head of a failing command. When a different form of the command succeeds, nudge Claude to keep the lesson in `CLAUDE.md`. Retrying the identical command never counts as a fix.
 - [ ] S2 expiry and audit: `until=merged:<branch>` and `until=gone:<path>`. Flag backticked paths and `make` / `npm run` targets in instruction files that no longer exist. Check single paths with the builtin `[ -e ]`. Where a whole file list is needed, write `git ls-files` into a file in `state/` and grep that file, never a pipe (see "Timings"). Never walk the folders.
 - [ ] S3 scope: folder `CLAUDE.md` files and native `paths:` rules, plus task rules matched by word on the prompt. Task rules live outside `.claude/`, because every write there asks for approval.
@@ -291,3 +293,12 @@ In two large Unreal Engine projects, with about 23,000 and 77,000 tracked files 
   - The `check` session: a comment at the end of a line, and an indented comment under a list item, stay visible to Claude; a comment on a line of its own is stripped. The key comment stays at the end of the line.
   - The backstop never fired: the primer and the nudge were enough. It stays as a safety net.
   - The runner doesn't record tool calls, so it can't tell whether session 2 read a parser file (loading the folder rule) before writing `date.ts`. The outcome is right either way. Phase 3's two-session plays with `try-plugin` will show it.
+- **7 Dec, review of the second run.**
+  - Keeping a rule blocks nothing. The skill wrote `block=edit:src/checkout/**` when it kept the freeze, but the plan blocks a rule only after it has been broken twice. The key is now `watch=edit:<glob>` / `watch=bash:<command>`: it tells the hooks what to watch, they warn on the first two breaks and deny from the third. The key is still written at capture, because the hooks need a pattern they can read to count breaks.
+  - "instead of", "anymore", "no longer" and "next time" moved from the strong tier to the weak one: they are common in plain tasks ("it doesn't pass anymore"). Since Claude now says nothing when there is nothing to keep, a strong cue on a task would trigger the backstop every time. The parser decision that says "instead of" was kept in 5/5 runs with no backstop, so the nudge is enough for it.
+  - The plugin's name is removed before cue matching in both spellings ("never-say-it-twice", "never say it twice"). The nudge now says to ignore it, without mentioning it, when the message is only a task.
+  - The capture test has two more control prompts: tasks with cue words and nothing to keep. The nudge is expected there; nothing may be kept and the backstop should stay quiet.
+  - HTML comments on lines of their own, `nsit:begin` and `nsit:end` included, never reach Claude in the loaded instructions. Only the hooks may rely on them (see "What it writes, and where").
+- **7 Dec, the third capture run (the changed phrases only).**
+  - The parser decision was kept in 5/5 runs, all in `src/parser/CLAUDE.md`, with only the weak cue's nudge and no backstop. The checkout freeze was kept in 5/5, all in `src/checkout/CLAUDE.md` (4/5 before the skill change), every time with `watch=` and never `block=`.
+  - The four control prompts kept nothing in 20/20 runs, and the backstop never fired. The two tasks with cue words got the nudge in 5/5 each, as expected. Claude did the task and said nothing about the plugin or about saving.

@@ -138,7 +138,9 @@ echo "Cue words (lib/hooks.sh)"
 # shellcheck source=../solution/lib/hooks.sh
 . "$sol/lib/hooks.sh"
 cue() { cue_check "$2"; check_eq "cue $1: $2" "$1" "$NSIT_CUE"; }
-cue strong "Let's return Result<T, ParseError> from the parser instead of throwing, the CLI prints unreadable stack traces"
+cue weak "Let's return Result<T, ParseError> from the parser instead of throwing, the CLI prints unreadable stack traces"
+cue weak "The test doesn't pass anymore. Please fix it."
+cue weak "List the files in src/ as a table instead of a list. I'll look at the parser next time."
 cue strong "leave src/checkout/ alone until the redesign branch is merged"
 cue strong "in db/migrations never edit an existing migration"
 cue strong "we moved to pnpm"
@@ -157,6 +159,9 @@ cue none "Release notes go in docs/RELEASE.md"
 cue none "I don't know why the test fails"
 cue none "what does this function do?"
 cue none "what did never-say-it-twice keep in this project?"
+cue none "Is Never Say It Twice installed here?"
+cue strong "never-say-it-twice: from now on run the tests with TZ=UTC"
+cue weak "with never-say-it-twice on, we must keep the API stable"
 cue_check "Please never edit gen/ again"; check_eq "cue words" "never edit" "$NSIT_CUE_WORDS"
 
 echo "Hooks (lib/hooks.sh)"
@@ -184,6 +189,7 @@ out=$(pay prompt "/never-say-it-twice:remember never edit gen/" | hk UserPromptS
 check_eq "slash command: no nudge" "" "$out"
 out=$(pay prompt "From now on never edit gen/ ZEBRA42" | hk UserPromptSubmit)
 check_has "strong cue: nudge" "never-say-it-twice: this message may state" "$out"
+check_has "nudge: quiet when it is only a task" "ignore this note and don't mention it" "$out"
 check_eq "strong cue: turn flag" "strong" "$(cat "$st/s-1.turn")"
 check_eq "state ignores itself in git" "" "$(git -C "$proj" status --porcelain --untracked-files=all)"
 if grep -rq ZEBRA42 "$st"; then bad "state holds no prompt text"; else ok; fi

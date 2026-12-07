@@ -47,12 +47,12 @@ Each kept line says what, why, who and when:
 - Parsers return `Result<T, ParseError>` and never throw. Why: the CLI printed unreadable stack traces. (Sam, 2026-12-03) <!-- nsit id=parser-result -->
 ```
 
-The comment at the end holds keys for the plugin's hooks, such as `until=merged:redesign` or `block=edit:gen/**`.
+The comment at the end holds keys for the plugin's hooks, such as `until=merged:redesign` or `watch=edit:gen/**` (warn the first two times the rule is broken, block from the third).
 
 Four small pieces get Claude to do it:
 
 1. **At session start**, a short note tells Claude who it is working with (the git user), today's date, where things go, and the format.
-2. **When your message sounds like a decision** ("from now on", "instead of", "we moved to", "never edit…"), a one-line nudge reminds Claude to keep it.
+2. **When your message sounds like a decision** ("from now on", "we moved to", "never edit…", "instead of"), a one-line nudge reminds Claude to keep it.
 3. **The `remember` skill** has the details: what to keep and what not to, how to find and change an existing line, examples. It never keeps a secret: given a token, Claude keeps only the name of the variable that holds it.
 4. **A backstop.** If your message clearly sounded like a decision and Claude was about to finish without writing anything, the plugin asks it once to record it, or to finish without comment.
 

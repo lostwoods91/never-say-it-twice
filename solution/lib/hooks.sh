@@ -47,9 +47,9 @@ cue_check() {
   local p=" $1 " rq=$'\xe2\x80\x99' ap b='[^[:alnum:]_]' verbs strong weak excl i=0
   ap="('|$rq)"   # a straight or a curly apostrophe
   verbs="use|run|edit|change|touch|commit|push|call|add|write|modify|delete|remove|merge|import|throw|return|put|store|log|create|rename|move|install|upgrade|bump|deploy|ship|hardcode|skip|disable|enable|build|test|start|keep|leave|forget|check|ask|mock|rely|depend|mix|catch|print"
-  strong="from now on|going forward|from here on|in (the )?future|next time|(always|never) ($verbs)|don$ap?t ever|do not ever|remember (that|to|this)|keep in mind|instead of|no longer|anymore|we$ap?re using|we are using|we use|we (have |${ap}ve )?(moved|switched|migrated)|(moved|switched|migrated) (over )?(to|from)|stop using|leave [^ ]+ alone|hands off|the rule is|our convention"
-  weak="(don$ap?t|do not) ($verbs)|make sure|rather than|always|never|must|mustn$ap?t|prefer|preferred|convention|policy|avoid|only use|until|unless|important"
-  excl="never-say-it-twice|never mind|nevermind|don$ap?t worry|no worries|don$ap?t bother|don$ap?t know|do not know|don$ap?t understand|don$ap?t see|not sure"
+  strong="from now on|going forward|from here on|in (the )?future|(always|never) ($verbs)|don$ap?t ever|do not ever|remember (that|to|this)|keep in mind|we$ap?re using|we are using|we use|we (have |${ap}ve )?(moved|switched|migrated)|(moved|switched|migrated) (over )?(to|from)|stop using|leave [^ ]+ alone|hands off|the rule is|our convention"
+  weak="(don$ap?t|do not) ($verbs)|instead of|no longer|anymore|next time|make sure|rather than|always|never|must|mustn$ap?t|prefer|preferred|convention|policy|avoid|only use|until|unless|important"
+  excl="never[- ]say[- ]it[- ]twice|never mind|nevermind|don$ap?t worry|no worries|don$ap?t bother|don$ap?t know|do not know|don$ap?t understand|don$ap?t see|not sure"
   NSIT_CUE=none NSIT_CUE_WORDS=""
   shopt -s nocasematch
   # Drop phrases that sound like cues but aren't ("never mind").
@@ -149,7 +149,7 @@ on_UserPromptSubmit() {
   state_dir || return 0
   printf '%s\n' "$NSIT_CUE" > "$turn"
   event "cue-$NSIT_CUE"
-  json_context UserPromptSubmit "never-say-it-twice: this message may state something that should still hold in later sessions (it says \"$NSIT_CUE_WORDS\"). If it does, record it in this turn with the never-say-it-twice:remember skill. If it is only a task, ignore this note."
+  json_context UserPromptSubmit "never-say-it-twice: this message may state something that should still hold in later sessions (it says \"$NSIT_CUE_WORDS\"). If it does, record it in this turn with the never-say-it-twice:remember skill. If it is only a task, ignore this note and don't mention it."
 }
 
 on_PostToolUse() {
