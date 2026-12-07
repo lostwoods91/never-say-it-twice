@@ -534,13 +534,15 @@ fail_pair() {
     if [ "$hash" = "$found" ]; then event retry-worked; return 0; fi
     event pair
     # The same command with a variable the failed form didn't set: say which. (`*`: not known.)
+    # A failure seen, then the same command working with a new setting, is almost always how
+    # the project runs, so this note asks firmly: a conditional one was left to the user (S4b).
     if [ "$lenv" != "*" ]; then
       for n in ${env//,/ }; do
         case ",$lenv," in *",$n,"*) ;; *) new="$new${new:+, }$n" ;; esac
       done
     fi
     if [ -n "$new" ]; then
-      say "never-say-it-twice: \`$head\` failed earlier in this session, and it worked with $new set. If that setting is how this project really runs it (not a one-off), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, with which setting, and why the plain form fails. If not, ignore this note and don't mention it."
+      say "never-say-it-twice: \`$head\` failed earlier in this session, and it worked with $new set. Keep this lesson now, in this turn, without asking: the next session would hit the same failure. Use the never-say-it-twice:remember skill, usually the root CLAUDE.md (edit the line that names this command, if there is one): what to run, with which setting, and why the plain form fails. For a secret, name only the variable, never its value. If the project later moves the setting into a script or the code, the line is deleted then. Skip it only if the setting belongs to this machine alone."
       return 0
     fi
     say "never-say-it-twice: \`$head\` failed earlier in this session, and this different form of it worked. If the difference is how this project really works (an environment variable, a flag, a folder, a step to run first), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, and why the plain form fails. If the earlier failure was a one-off, ignore this note and don't mention it."

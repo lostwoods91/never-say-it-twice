@@ -448,6 +448,8 @@ tp Bash command "npm test" | sed 's/"tool_input"/"error":"Exit code 1","tool_inp
 out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
 check_has "failure: a different form that works nudges" 'npm test` failed earlier in this session' "$out"
 check_has "failure: the same command with a new setting says which" 'npm test` failed earlier in this session, and it worked with TZ set' "$out"
+check_has "failure: a new setting asks firmly" 'Keep this lesson now, in this turn, without asking' "$out"
+check_has "failure: a new setting never asks for a secret's value" 'name only the variable, never its value' "$out"
 out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
 check_eq "failure: once" "" "$out"
 tp Bash command "npm run build" | h2 PostToolUseFailure --big
@@ -460,6 +462,7 @@ out=$(tp Bash command "cat run-tests.sh" | h2 PostToolUse --big)
 check_eq "failure: reading a file in between is no fix" "" "$out"
 out=$(tp Bash command "TZ=UTC sh run-tests.sh" | h2 PostToolUse --big)
 check_has "failure: another command that sets a variable nudges" '`npm run test:unit` failed earlier in this session, and `sh run-tests.sh` worked with TZ set' "$out"
+case $out in *"Keep this lesson now"*) bad "failure: another command with a setting stays conditional" "$out" ;; *) ok ;; esac
 case $(cat "$st2/s-2.fail" 2>/dev/null) in *UTC*) bad "failure: a variable's value never reaches the state" ;; *) ok ;; esac
 out=$(tp Bash command "TZ=UTC sh run-tests.sh" | h2 PostToolUse --big)
 check_eq "failure: one setting nudges once, not again for an older failure" "" "$out"
@@ -474,6 +477,7 @@ rm -f "$st2/s-2.fail"
 tp Bash command "npm test" | h2 PostToolUseFailure --big
 out=$(tp Bash command "npm test --runInBand" | h2 PostToolUse --big)
 check_has "failure: the same command with a flag is a different form" 'npm test` failed earlier in this session, and this different form of it worked' "$out"
+case $out in *"Keep this lesson now"*) bad "failure: a different flag stays conditional" "$out" ;; *) ok ;; esac
 tp Bash command "TZ=UTC npm test" | h2 PostToolUseFailure --big
 out=$(tp Bash command "TZ=UTC npm test --runInBand" | h2 PostToolUse --big)
 check_has "failure: a setting the failed form had too is not named as the fix" 'this different form of it worked' "$out"
@@ -496,6 +500,7 @@ exit=1
 PASS 3 tests
 exit=0" | h2 PostToolUse --big)
 check_has "markers: a failure and its fix in one command nudge" '`npm run test:unit` failed earlier in this session, and it worked with TZ set' "$out"
+check_has "markers: a new setting asks firmly" 'Keep this lesson now' "$out"
 check_eq "markers: the failed part is counted as a failure" "$((n + 1))" "$(events_of fail)"
 case $(cat "$st2"/* 2>/dev/null) in *hunter2*|*UTC*) bad "markers: no output and no value reaches the state" ;; *) ok ;; esac
 n=$(events_of retry-worked)
@@ -536,6 +541,7 @@ out=$(tpo 'npm run test:unit; echo "---"; TZ=UTC npm run test:unit' "FAIL x
 ---
 PASS 3 tests" | h2 PostToolUse --big)
 check_has "shape: both forms in one call nudge, with an if" 'this call ran `npm run test:unit`, then `npm run test:unit` with TZ set, and the call worked. If the first form failed' "$out"
+case $out in *"Keep this lesson now"*) bad "shape: both forms in one call stay conditional" "$out" ;; *) ok ;; esac
 check_eq "shape: logged as a pair in one call" "$((n + 1))" "$(events_of pair-call)"
 out=$(tpo 'npm run test:unit; TZ=UTC npm run test:unit' "PASS" | h2 PostToolUse --big)
 check_eq "shape: once per command and session" "" "$out"
