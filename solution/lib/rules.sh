@@ -7,13 +7,15 @@
 #                   commands, secrets, contradictions and duplicates; writes the small indexes
 #   watch_*         S6: count breaks of watch= rules, warn twice, then deny
 #   fail_* / pair   S4: a failed command, then a different form of it that works
-#   task_rules      S3: rules in .nsit/tasks.md whose words= match the prompt
+#   prompt_rules    S3: rules in .nsit/tasks.md whose words= match the prompt, and folder rules
+#                   for a folder the prompt names
 #
 # State files (in .claude/nsit/state/, ignored by git) hold only ids, paths, keys, counters and
 # command heads: never rule text, prompt text or output.
 #   files   instruction files seen      watch   id<TAB>file<TAB>line<TAB>watch key
 #   words   id<TAB>file<TAB>line<TAB>words      ended   ids of rules whose until= has passed
 #   strikes id<TAB>count                <sid>.fail  command head<TAB>hash of the failed form
+#   <sid>.shown  ids of folder rules shown  <sid>.loaded  folder instruction files loaded
 
 NSIT_FILES=""
 K_ID="" K_WATCH="" K_UNTIL="" K_WORDS=""
@@ -254,7 +256,10 @@ rules_scan() {
             fi
             case $ended in *"$NSIT_NL$K_ID$NSIT_NL"*) ;; *)
               [ -n "$K_WATCH" ] && watch="$watch$K_ID$NSIT_TAB$f$NSIT_TAB$n$NSIT_TAB$K_WATCH$NSIT_NL"
-              [ -n "$K_WORDS" ] && words="$words$K_ID$NSIT_TAB$f$NSIT_TAB$n$NSIT_TAB$K_WORDS$NSIT_NL" ;;
+              # Task rules by their words; folder rules by their folder too (prompt_rules).
+              if [ -n "$K_WORDS" ] || folder_file "$f"; then
+                words="$words$K_ID$NSIT_TAB$f$NSIT_TAB$n$NSIT_TAB$K_WORDS$NSIT_NL"
+              fi ;;
             esac
           fi ;;
       esac
@@ -833,35 +838,105 @@ fail_shape() {
   return 0
 }
 
-# --- S3: task rules ----------------------------------------------------------------------------
+# --- S3: rules brought back by the prompt -------------------------------------------------------
 
-# task_rules PROMPT: REPLY = the task rules whose words= match the prompt, or "".
-task_rules() {
-  local p=$1 id file ln ws w hits="" re rest l
+# folder_file FILE: is FILE (project-relative) a folder's instruction file, src/parser/CLAUDE.md?
+# Claude Code loads it only once a file in that folder is opened.
+folder_file() {
+  local d=${1%/*}
+  [ "$d" != "$1" ] || return 1
+  case $d in .claude|.claude/*|.nsit|.nsit/*) return 1 ;; esac
+  case ${1##*/} in CLAUDE.md|CLAUDE.local.md|AGENTS.md) return 0 ;; esac
+  return 1
+}
+
+# folder_named PROMPT DIR: does the message name the folder? Its path (db/migrations), or its
+# last part as a word, singular or plural (migration, checkout), unless that part is generic
+# (src, lib, test…) or shorter than 3 letters. nocasematch is on in the caller.
+folder_named() {
+  local p=$1 d=$2 seg re
+  # The path, with a boundary on both sides (`gen` is not in "generate").
+  case $d in *[!A-Za-z0-9_./-]*) ;; *)
+    re="(^|[^[:alnum:]_.-])${d//./\\.}(/|[^[:alnum:]_-]|$)"
+    [[ $p =~ $re ]] && return 0 ;;
+  esac
+  seg=${d##*/}
+  [ ${#seg} -ge 3 ] || return 1
+  case $seg in *[!A-Za-z0-9_-]*) return 1 ;; esac
+  case $seg in
+    src|source|sources|lib|libs|app|apps|test|tests|spec|specs|doc|docs|pkg|packages|internal|public|private|assets|static|scripts|bin|build|dist|out|vendor|include|config|configs|util|utils|common|core|shared|main|modules|components) return 1 ;;
+  esac
+  [ ${#seg} -gt 4 ] && seg=${seg%s}
+  re="(^|[^[:alnum:]])${seg}s?([^[:alnum:]]|$)"
+  [[ $p =~ $re ]]
+}
+
+# prompt_rules PROMPT: REPLY = the kept rules this message calls for, or "":
+#   - task rules (.nsit/tasks.md) whose words= it uses, every time;
+#   - folder rules (src/parser/CLAUDE.md) when it names the folder or uses the rule's words=,
+#     before any file there is opened: once per session, and not once Claude Code has loaded
+#     that file ($sid.loaded, from InstructionsLoaded). $sid.shown keeps the ids shown.
+prompt_rules() {
+  local p=${1//\\//} id file ln ws w hit re rest l shown="" loaded="" tasks="" folders="" out
+  local sf=$NSIT_STATE/$NSIT_SID.shown lf=$NSIT_STATE/$NSIT_SID.loaded
   REPLY=""
   [ -f "$NSIT_STATE/words" ] || return 1
+  [ -f "$sf" ] && while IFS= read -r l; do shown="$shown$l$NSIT_NL"; done < "$sf"
+  [ -f "$lf" ] && while IFS= read -r l; do loaded="$loaded$l$NSIT_NL"; done < "$lf"
   shopt -s nocasematch
   while IFS="$NSIT_TAB" read -r id file ln ws; do
     [ -n "$id" ] || continue
+    hit=""
+    if folder_file "$file"; then
+      case $NSIT_NL$shown in *"$NSIT_NL$id$NSIT_NL"*) continue ;; esac
+      case $NSIT_NL$loaded in *"$NSIT_NL$file$NSIT_NL"*) continue ;; esac
+      folder_named "$p" "${file%/*}" && hit=1
+    fi
     rest=$ws,
-    while [ -n "$rest" ]; do
+    while [ -z "$hit" ] && [ -n "$rest" ]; do
       w=${rest%%,*}; rest=${rest#*,}
       w=${w//[^A-Za-z0-9 _-]/}
       w=${w#"${w%%[![:space:]]*}"}; w=${w%"${w##*[![:space:]]}"}
       [ ${#w} -ge 3 ] || continue
       re="(^|[^[:alnum:]])$w"
-      if [[ $p =~ $re ]]; then hits="$hits$file$NSIT_TAB$ln$NSIT_NL"; break; fi
+      [[ $p =~ $re ]] && hit=1
     done
+    [ -n "$hit" ] || continue
+    if folder_file "$file"; then folders="$folders$id$NSIT_TAB$file$NSIT_TAB$ln$NSIT_NL"
+    else tasks="$tasks$id$NSIT_TAB$file$NSIT_TAB$ln$NSIT_NL"
+    fi
   done < "$NSIT_STATE/words"
   shopt -u nocasematch
-  [ -n "$hits" ] || return 1
-  local out="" k=0
+  _pr_list "$tasks" ""
+  if [ -n "$REPLY" ]; then
+    event task-rule
+    out="never-say-it-twice: task rules that match this message (kept in .nsit/tasks.md):
+$REPLY"
+  fi
+  _pr_list "$folders" 1
+  if [ -n "$REPLY" ]; then
+    event folder-rule
+    out="${out:+$out$NSIT_NL$NSIT_NL}never-say-it-twice: this message is about a folder with kept rules. Claude Code loads a folder's CLAUDE.md only once a file there is opened, so here they are now. Follow them:
+$REPLY"
+    state_dir && printf '%s' "$_PR_IDS" >> "$sf"
+  fi
+  REPLY=$out
+  [ -n "$REPLY" ]
+}
+
+# _pr_list HITS WHERE: REPLY = "- rule" lines for HITS (id<TAB>file<TAB>line), at most 5; WHERE
+# adds the file to each line. _PR_IDS = the ids listed, one per line.
+_PR_IDS=""
+_pr_list() {
+  local hits=$1 l id file ln out="" k=0
+  _PR_IDS=""
   while [ -n "$hits" ] && [ $k -lt 5 ]; do
     l=${hits%%"$NSIT_NL"*}; hits=${hits#*"$NSIT_NL"}
-    rule_at "${l%%"$NSIT_TAB"*}" "${l#*"$NSIT_TAB"}" && [ -n "$REPLY" ] && out="$out- $REPLY$NSIT_NL" && k=$((k + 1))
+    id=${l%%"$NSIT_TAB"*}; l=${l#*"$NSIT_TAB"}; file=${l%%"$NSIT_TAB"*}; ln=${l#*"$NSIT_TAB"}
+    rule_at "$file" "$ln" && [ -n "$REPLY" ] || continue
+    out="$out- $REPLY${2:+ ($file)}$NSIT_NL"
+    _PR_IDS="$_PR_IDS$id$NSIT_NL"
+    k=$((k + 1))
   done
-  [ -n "$out" ] || { REPLY=""; return 1; }
-  event task-rule
-  REPLY="never-say-it-twice: task rules that match this message (kept in .nsit/tasks.md):
-${out%"$NSIT_NL"}"
+  REPLY=${out%"$NSIT_NL"}
 }

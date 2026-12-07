@@ -4,8 +4,10 @@
 #   SessionStart        primes Claude: who (the git user), today, where kept rules go, the format;
 #                       audits the instruction files: ended rules, stale lines, secrets, conflicts.
 #   UserPromptSubmit    nudges when the prompt sounds like a lasting decision (a "cue"); warns
-#                       when it holds a secret; shows the task rules its words match; notes a
+#                       when it holds a secret; shows the task rules its words match, and the
+#                       rules of a folder it names before a file there is opened; notes a
 #                       "go ahead anyway" for a watched rule.
+#   InstructionsLoaded  notes the folder instruction files Claude Code has loaded.
 #   PreToolUse          denies a secret written into an instruction file, with Edit/Write or with a
 #                       shell command (a redirect, tee, sed -i); counts breaks of watch=
 #                       rules: warns twice, then denies; denies once the exact form of a command
@@ -214,7 +216,7 @@ Fix them with Edit."
 # cleanup_state: drop flags of old sessions, keep the event counts short. Session start only.
 cleanup_state() {
   [ -d "$NSIT_STATE" ] || return 0
-  find "$NSIT_STATE" \( -name '*.turn' -o -name '*.fail' -o -name '*.shape' -o -name '*.flaky' \) -mtime +1 -exec rm -f {} + 2>/dev/null
+  find "$NSIT_STATE" \( -name '*.turn' -o -name '*.fail' -o -name '*.shape' -o -name '*.flaky' -o -name '*.shown' -o -name '*.loaded' \) -mtime +1 -exec rm -f {} + 2>/dev/null
   local f=$NSIT_STATE/events n
   [ -f "$f" ] || return 0
   n=$(wc -l < "$f" 2>/dev/null)
@@ -267,7 +269,7 @@ on_UserPromptSubmit() {
   if [ -f "$NSIT_STATE/watch" ] || [ -f "$NSIT_STATE/words" ]; then
     if nsit_lib rules; then
       passes=$(watch_passes "$prompt")
-      task_rules "$prompt" && say "$REPLY"
+      prompt_rules "$prompt" && say "$REPLY"
     fi
   fi
   if [ "$NSIT_CUE" = none ] && [ -z "$passes" ]; then
@@ -412,6 +414,20 @@ on_PostToolUseFailure() {
   nsit_lib rules || return 0
   [ -f "$NSIT_STATE/fixed" ] && fixed_after "$cmd" fail
   fail_record "$cmd"
+  return 0
+}
+
+# A folder's instruction file was loaded (Claude opened a file there): note it, so its rules
+# aren't shown again at the next prompt (prompt_rules). Root files load at every start: skipped.
+on_InstructionsLoaded() {
+  tool_file || return 0
+  local f=$REPLY
+  nsit_project
+  nsit_rel "$f" || return 0
+  case $REPLY in */*) ;; *) return 0 ;; esac
+  f=$REPLY
+  nsit_sid
+  state_dir && printf '%s\n' "$f" >> "$NSIT_STATE/$NSIT_SID.loaded"
   return 0
 }
 

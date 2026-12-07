@@ -259,7 +259,16 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
      - 26 more fixture tests, among them the flaky cases. Two older test groups made `npm test` flaky in their session, so they now clear the flaky list before going on. 418 tests in all.
 
      Left as a limit: a flaky command that passes before it fails (pass, fail, another form passes) can still look like a lesson.
-  2. [ ] `words=` routing: bring a rule back when the prompt is sent, before any file is read.
+  2. [x] `words=` routing: bring a rule back when the prompt is sent, before any file is read. Done, 8 Dec: Claude Code loads a folder's `CLAUDE.md` only once a file there is opened, which for a write can be after the change. Now:
+     - folder rules go in the `words` index too, with or without `words=`;
+     - at the prompt, a folder rule is shown when the message names the folder:
+       - by its path (`db/migrations`, also with backslashes);
+       - by its last part as a word, singular or plural ("a new migration", "the checkouts"), unless that part is generic (`src`, `lib`, `test`…) or under 3 letters;
+       - or by one of the rule's `words=`;
+     - it is shown once per session (`<session>.shown`), and not after Claude Code has loaded that file: the InstructionsLoaded hook, registered but unused until now, notes the folder files it loads (`<session>.loaded`, paths only). Event `folder-rule`; task rules keep their own message and `task-rule` event;
+     - the skill says a folder rule may carry `words=` for the requests that lead there without naming it, and its migrations example has `words=schema,column,table`. That covers S3's "Add a status column to the orders table.";
+     - cost: about 2 ms more per prompt with three folder rules indexed, side by side with the last commit;
+     - 22 more fixture tests, 493 in all. Not yet run with a real Claude.
   3. [ ] Watches from rules people wrote by hand ("never edit … <path>", "don't run `cmd`").
   4. [ ] Flag the instruction line whose command just failed as possibly stale.
   5. [ ] `proc` checks, e.g. warn before a command-line build while the Unreal Editor is running.

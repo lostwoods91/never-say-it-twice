@@ -96,7 +96,7 @@ One line per rule:
 - **The key comment** goes at the end of the same line. `id` is a short slug, unique in the project. Add these keys when they apply:
   - `until=merged:<branch>`, `until=gone:<path>` or `until=date:<YYYY-MM-DD>`, for a rule that ends;
   - `watch=edit:<glob>` for files that must not be edited, or `watch=bash:<command>` for a command that must not run (in quotes if it has spaces: `watch="bash:git push --force"`). The glob is relative to the project root. Saving the rule blocks nothing: the plugin warns the first two times the rule is broken, and blocks only from the third;
-  - `words=<word>,<word>`, only in `.nsit/tasks.md`: the words that name the task.
+  - `words=<word>,<word>`: in `.nsit/tasks.md`, the words that name the task. In a folder's `CLAUDE.md`, add it when the requests that lead into the folder usually don't name it: a migrations rule gets `words=schema,column,table`. The plugin shows a folder's rules when a message names the folder or uses one of these words, before any file there is opened.
 
   The plugin's hooks read these keys. Claude Code may hide HTML comments when it loads the file, so the visible text must say everything, conditions included ("until the redesign branch is merged").
 
@@ -117,7 +117,7 @@ One line per rule:
 "In db/migrations never edit an existing migration", in `db/migrations/CLAUDE.md`:
 
 ```
-- Never edit an existing migration in `db/migrations/`; add a new one. Why: applied migrations must not change. (Sam, 2026-12-03) <!-- nsit id=migrations-append-only watch=edit:db/migrations/** -->
+- Never edit an existing migration in `db/migrations/`; add a new one. Why: applied migrations must not change. (Sam, 2026-12-03) <!-- nsit id=migrations-append-only watch=edit:db/migrations/** words=schema,column,table -->
 ```
 
 "Release notes go in docs/RELEASE.md", in `.nsit/tasks.md`:

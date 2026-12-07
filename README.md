@@ -36,7 +36,7 @@ The plugin makes **no network calls and no model calls of its own**. Its hooks a
 
 When you say something that should still hold next time, even in passing ("let's return `Result` from the parsers instead of throwing, the CLI prints unreadable stack traces"), Claude writes it down in the same turn. It writes into the files Claude Code already loads:
 
-- a rule about one folder goes in a `CLAUDE.md` in that folder (`src/parser/CLAUDE.md`), which Claude Code loads only when Claude works on files there;
+- a rule about one folder goes in a `CLAUDE.md` in that folder (`src/parser/CLAUDE.md`), which Claude Code loads only when Claude works on files there. So that the rule comes before the first edit, the plugin also shows it as soon as your message names the folder (`db/migrations`, "a new migration") or one of the rule's `words=` ("add a column"), once per session;
 - a rule for one kind of task (release notes, deploys) goes in `.nsit/tasks.md`, with the words that name the task. Claude Code doesn't load that file: the plugin shows the rule when your message uses one of its words;
 - a rule for a file pattern across folders (`*.sql`) goes in `.claude/rules/nsit-<topic>.md`. Claude Code asks you to approve every write under `.claude/`, so this one comes with a prompt;
 - anything else goes in a short section of the root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`;
@@ -66,7 +66,7 @@ Everything stays inside your project, in files you can read and review in `git d
 | What | Where | Who reads it | In git |
 |---|---|---|---|
 | Project-wide decisions, commands, lessons from failures | Root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`, or an existing line changed in place | Claude Code, at every session start | Yes |
-| Rules about one folder | `<folder>/CLAUDE.md`, e.g. `src/parser/CLAUDE.md` | Claude Code, when Claude reads, writes or edits a file in that folder | Yes |
+| Rules about one folder | `<folder>/CLAUDE.md`, e.g. `src/parser/CLAUDE.md` | Claude Code, when Claude reads, writes or edits a file in that folder; the plugin, when your message names the folder or one of the rule's words, before that | Yes |
 | Rules for one kind of task | `.nsit/tasks.md`, each with `words=` | The plugin, when your message uses one of the words | Yes |
 | Rules for a file pattern across folders | `.claude/rules/nsit-<topic>.md`, with `paths:` | Claude Code, when a matching file is touched | Yes |
 | The plugin's own notes | `.claude/nsit/state/` | The plugin's hooks | No: the folder ignores itself |
@@ -77,7 +77,7 @@ Some rules carry keys in their comment, which the hooks act on:
 
 - `until=merged:<branch>`, `until=gone:<path>`, `until=date:<YYYY-MM-DD>`: the rule ends. At session start the plugin checks the condition. Once it is met, the rule's guard stops, and Claude is told to delete the line.
 - `watch=edit:<glob>` or `watch="bash:<command>"`: the plugin counts the times the rule is broken (see below).
-- `words=<word>,<word>`: a task rule, shown when your message uses one of the words.
+- `words=<word>,<word>`: in a task rule, the words that bring it back; in a folder rule, words of requests that lead into the folder without naming it.
 
 At each session start, the plugin also reads every instruction file and tells Claude about:
 - **ended rules**;
@@ -125,14 +125,13 @@ What it doesn't do, or does only in part:
 
 Possible extensions, roughly in order of value:
 
-1. Show a kept rule when your message names its task or folder, before any file is read (`words=` on folder rules too).
-2. Read watches from rules people wrote by hand, such as "never edit … `<path>`" or "don't run `<command>`".
-3. Flag the instruction line whose command just failed as possibly stale.
-4. Checks on running programs, such as a warning before a command-line build while the Unreal Editor is open.
-5. A usage log from Claude Code's InstructionsLoaded event, to retire rules that never matter.
-6. A curator subagent on a small model, for a `/tidy` command that merges and shortens rules.
-7. Team versus personal rules: personal preferences ("I prefer…") in `CLAUDE.local.md`, kept out of git.
-8. A command that proposes adding the plugin to the project's `.claude/settings.json`, so teammates are asked to install it.
+1. Read watches from rules people wrote by hand, such as "never edit … `<path>`" or "don't run `<command>`".
+2. Flag the instruction line whose command just failed as possibly stale.
+3. Checks on running programs, such as a warning before a command-line build while the Unreal Editor is open.
+4. A usage log from Claude Code's InstructionsLoaded event, to retire rules that never matter.
+5. A curator subagent on a small model, for a `/tidy` command that merges and shortens rules.
+6. Team versus personal rules: personal preferences ("I prefer…") in `CLAUDE.local.md`, kept out of git.
+7. A command that proposes adding the plugin to the project's `.claude/settings.json`, so teammates are asked to install it.
 
 ## Development
 

@@ -50,7 +50,7 @@ hook() {
     return $?
   fi
   case $event in
-    SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|PostToolUseFailure|Stop) "on_$event" ;;
+    SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|PostToolUseFailure|Stop|InstructionsLoaded) "on_$event" ;;
   esac
   return 0
 }

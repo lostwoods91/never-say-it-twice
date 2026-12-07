@@ -750,6 +750,53 @@ check_has "tasks: any of its words" "release notes" "$out"
 out=$(pr "Fix the login button in the frontend" | h2 UserPromptSubmit)
 check_eq "tasks: not shown otherwise" "" "$out"
 
+# Folder rules, shown when a message names the folder or uses their words, before a file there
+# is opened. prs SESSION PROMPT: a prompt in that session.
+prs() { json_escape "$2"; printf '{"session_id":"%s","prompt":"%s"}' "$1" "$REPLY"; }
+mkdir -p "$p2/db/migrations" "$p2/src/checkout" "$p2/gen"
+printf '<!-- nsit:begin -->\n- Never edit an existing migration in `db/migrations/`; add a new one. Why: applied migrations must not change. (Sam Tester, 2026-12-07) <!-- nsit id=mig-append words=schema,column,table -->\n<!-- nsit:end -->\n' > "$p2/db/migrations/CLAUDE.md"
+printf '<!-- nsit:begin -->\n- Leave `src/checkout/` alone until `redesign` is merged. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=co-freeze -->\n<!-- nsit:end -->\n' > "$p2/src/checkout/CLAUDE.md"
+printf '<!-- nsit:begin -->\n- Never edit `gen/` by hand. Why: generated. (Sam Tester, 2026-12-07) <!-- nsit id=gen-hand -->\n<!-- nsit:end -->\n' > "$p2/gen/CLAUDE.md"
+tp Write file_path "$p2/db/migrations/CLAUDE.md" content x | h2 PostToolUse --big >/dev/null
+tp Write file_path "$p2/src/checkout/CLAUDE.md" content x | h2 PostToolUse --big >/dev/null
+tp Write file_path "$p2/gen/CLAUDE.md" content x | h2 PostToolUse --big >/dev/null
+check_has "folder: indexed by its folder" "mig-append	db/migrations/CLAUDE.md" "$(cat "$st2/words" 2>/dev/null)"
+check_has "folder: indexed with no words= too" "co-freeze	src/checkout/CLAUDE.md" "$(cat "$st2/words" 2>/dev/null)"
+n=$(events_of folder-rule)
+out=$(prs f-1 "Add a status column to the orders table." | h2 UserPromptSubmit)
+check_has "folder: its words= bring it back" 'Never edit an existing migration in `db/migrations/`; add a new one.' "$out"
+check_has "folder: says where it is kept" "(db/migrations/CLAUDE.md)" "$out"
+check_has "folder: says why it is shown" "Claude Code loads a folder's CLAUDE.md only once a file there is opened" "$out"
+check_eq "folder: event" "$((n + 1))" "$(events_of folder-rule)"
+case $out in *"task rules that match"*) bad "folder: not shown as a task rule" ;; *) ok ;; esac
+out=$(prs f-1 "Now add an index on that column." | h2 UserPromptSubmit)
+check_eq "folder: once per session" "" "$out"
+out=$(prs f-2 "Write a new migration for the users table" | h2 UserPromptSubmit)
+check_has "folder: its name, singular, in a new session" "db/migrations/CLAUDE.md" "$out"
+out=$(prs f-3 "Fix the typo in src\\checkout\\cart.ts" | h2 UserPromptSubmit)
+check_has "folder: its path, with backslashes" 'Leave `src/checkout/` alone' "$out"
+out=$(prs f-4 "What do the checkouts look like?" | h2 UserPromptSubmit)
+check_has "folder: its name, plural" 'Leave `src/checkout/` alone' "$out"
+out=$(prs f-5 "Check out the README and run the generator" | h2 UserPromptSubmit)
+check_eq "folder: not for other words (check out, generator)" "" "$out"
+out=$(prs f-6 "Update gen/api.ts with the new field" | h2 UserPromptSubmit)
+check_has "folder: a short folder name as a word" 'Never edit `gen/` by hand.' "$out"
+printf '{"session_id":"f-7","hook_event_name":"InstructionsLoaded","file_path":"%s/db/migrations/CLAUDE.md","memory_type":"Project","load_reason":"nested_traversal"}' "$p2" | h2 InstructionsLoaded
+check_eq "folder: a loaded file is noted" "db/migrations/CLAUDE.md" "$(cat "$st2/f-7.loaded" 2>/dev/null)"
+out=$(prs f-7 "Add a migration for the orders table" | h2 UserPromptSubmit)
+check_eq "folder: not once Claude Code has loaded it" "" "$out"
+printf '{"session_id":"f-8","hook_event_name":"InstructionsLoaded","file_path":"%s/CLAUDE.md","memory_type":"Project","load_reason":"session_start"}' "$p2" | h2 InstructionsLoaded
+check_eq "folder: root files are not noted" "no" "$([ -f "$st2/f-8.loaded" ] && echo yes || echo no)"
+out=$(prs f-9 "Write the release notes for the new status column" | h2 UserPromptSubmit)
+check_has "folder and task rules together (task)" "task rules that match this message" "$out"
+check_has "folder and task rules together (folder)" "(db/migrations/CLAUDE.md)" "$out"
+folder_file "db/migrations/CLAUDE.md" && ok || bad "folder file: a folder CLAUDE.md"
+folder_file "CLAUDE.md" && bad "folder file: not the root" || ok
+folder_file ".claude/rules/nsit-sql.md" && bad "folder file: not a rules file" || ok
+folder_file ".nsit/tasks.md" && bad "folder file: not the task rules" || ok
+rm -rf "$p2/db" "$p2/src/checkout" "$p2/gen/CLAUDE.md" "$st2"/f-*
+tp Write file_path "$p2/.nsit/tasks.md" content x | h2 PostToolUse --big >/dev/null
+
 # S5: contradictions and duplicates, after a write.
 cat > "$p2/CLAUDE.md" <<'EOF'
 # Shop
