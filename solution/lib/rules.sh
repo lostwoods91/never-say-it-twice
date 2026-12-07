@@ -297,7 +297,7 @@ rules_scan() {
   REPLY=""
   [ -n "$endl" ] && REPLY="${REPLY}These kept rules have ended, and the plugin no longer guards them. Delete each line with Edit (and its file, if nothing else is left in it), then tell the user in one line:
 $endl"
-  [ -n "$stale" ] && REPLY="${REPLY}These instruction lines may be stale. Don't follow them blindly: when a task touches one, use what the project really has, and offer the user to fix the line in place:
+  [ -n "$stale" ] && REPLY="${REPLY}These instruction lines may be stale. Don't follow them blindly: when a task touches one, use what the project really has. Once you have run what works instead, fix the line in place with Edit, in the kept-line format: what to run, Why (for example the setting it needs), who and date, and the nsit id comment. Then tell the user in one line; until then, mention it at most once:
 $stale"
   [ -n "$secrets" ] && REPLY="${REPLY}These instruction lines seem to hold a secret. Remove the value now with Edit, keep only where it lives (an environment variable's name), and tell the user to rotate it:
 $secrets"
@@ -396,7 +396,13 @@ watch_check() {
   # The user's own message in this turn said to go ahead.
   if [ -f "$turn" ]; then
     local l
-    while IFS= read -r l; do [ "$l" = "pass $id" ] && { event watch-pass; return 0; }; done < "$turn"
+    while IFS= read -r l; do
+      if [ "$l" = "pass $id" ]; then
+        event watch-pass
+        json_context PreToolUse "never-say-it-twice: the user's message gives a kept rule ($file, line $ln) a go-ahead for this turn, so this is allowed. It is a one-off: don't add it to the rule as an exception."
+        return 0
+      fi
+    done < "$turn"
   fi
   local count=0 sid sc out="" rule where
   if [ -f "$NSIT_STATE/strikes" ]; then
@@ -410,14 +416,14 @@ watch_check() {
   watch_target "$w"
   if [ "$count" -ge 2 ]; then
     event watch-denied
-    json_escape "never-say-it-twice: blocked. This breaks a kept rule ($where): \"$rule\" It has been broken twice already, so the plugin now blocks it. Don't work around the block with another tool. Tell the user: if they want this anyway, they can say so in their message (for example \"change $REPLY anyway\"); if the rule no longer holds, they can ask you to remove it."
+    json_escape "never-say-it-twice: blocked. This breaks a kept rule ($where): \"$rule\" It has been broken twice already, so the plugin now blocks it. Don't work around the block with another tool. Tell the user: if they want this anyway, they can say so in their message (for example \"change $REPLY anyway\"); if the rule no longer holds, they can ask you to remove it. Don't write breaks or exceptions into the rule."
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$REPLY"
     return 0
   fi
   count=$((count + 1))
   printf '%s%s\t%s\n' "$out" "$id" "$count" > "$NSIT_STATE/strikes"
   event strike
-  json_context PreToolUse "never-say-it-twice: this breaks a kept rule ($where): \"$rule\" This is break $count of 2: from the third, the plugin blocks it. If the user didn't ask for this, undo it and follow the rule. If they did, tell them in one line that it breaks the rule, and ask whether the rule still holds."
+  json_context PreToolUse "never-say-it-twice: this breaks a kept rule ($where): \"$rule\" This is break $count of 2: from the third, the plugin blocks it. If the user didn't ask for this, undo it and follow the rule. If they did, tell them in one line that it breaks the rule, and ask whether the rule still holds. Don't write the break into the rule (no exception lists): the plugin counts it."
 }
 
 # watch_passes PROMPT: the user's message points at a watched target and says to go ahead anyway
@@ -438,23 +444,36 @@ watch_passes() {
 
 # --- S4: a failure, then a different form that works ---------------------------------------------
 
-# cmd_head CMD: REPLY = the command's head: its program and up to two subcommand words
-# (`npm run build`), without `cd ... &&`, leading VAR=value settings or `env`. Only plain words,
-# so no value, path or URL ends up in state.
+# cmd_head CMD: REPLY = the command's head: its program and up to two plain words after it
+# (`npm run build`, `sh run-tests.sh`), without `cd ... &&`, `export X=1 &&`, leading VAR=value
+# settings or `env`. NSIT_CMD_ENV = the names of the variables it sets (`TZ,NODE_ENV`), never
+# their values. Only short plain words, so no value, path or URL ends up in state, and a head
+# that still looks like a secret is dropped.
 cmd_head() {
-  local c=${1%%$'\n'*} w1 re
-  re='^[[:space:]]*cd[[:space:]]+[^;&|]*(&&|;)[[:space:]]*(.*)$'
-  while [[ $c =~ $re ]]; do c=${BASH_REMATCH[2]}; done
-  re='^[[:space:]]*(env[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]*)[[:space:]]+(.*)$'
-  while [[ $c =~ $re ]]; do c=${BASH_REMATCH[3]}; done
-  re='^[[:space:]]*([^[:space:]]+)(([[:space:]]+[A-Za-z][A-Za-z0-9:_-]*){0,2})([[:space:]]|$)'
+  local c=${1%%$'\n'*} w1 re_cd re_ex re_set re
+  NSIT_CMD_ENV=""
+  re_cd='^[[:space:]]*cd[[:space:]]+[^;&|]*(&&|;)[[:space:]]*(.*)$'
+  re_ex='^[[:space:]]*export[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:];&|]*)[[:space:]]*(&&|;)[[:space:]]*(.*)$'
+  re_set='^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]*)[[:space:]]+(.*)$'
+  while :; do
+    if [[ $c =~ $re_cd ]]; then c=${BASH_REMATCH[2]}
+    elif [[ $c =~ $re_ex ]]; then NSIT_CMD_ENV="$NSIT_CMD_ENV,${BASH_REMATCH[1]}"; c=${BASH_REMATCH[4]}
+    elif [[ $c =~ $re_set ]]; then NSIT_CMD_ENV="$NSIT_CMD_ENV,${BASH_REMATCH[2]}"; c=${BASH_REMATCH[4]}
+    else break
+    fi
+  done
+  NSIT_CMD_ENV=${NSIT_CMD_ENV#,}
+  re='^[[:space:]]*([^[:space:];&|<>()]+)(([[:space:]]+(\./)?[A-Za-z][A-Za-z0-9._:-]{0,23}){0,2})([[:space:];&|<>()]|$)'
   [[ $c =~ $re ]] || { REPLY=""; return 1; }
   w1=${BASH_REMATCH[1]##*/}
   w1=${w1//[^A-Za-z0-9._+-]/}
-  REPLY=${BASH_REMATCH[2]}
+  REPLY=${BASH_REMATCH[2]//.\//}
   REPLY="$w1${REPLY//[[:space:]]/ }"
   REPLY=${REPLY:0:40}
-  [ -n "$w1" ]
+  [ -n "$w1" ] || return 1
+  w1=$REPLY
+  if nsit_lib secrets && secret_find "$w1"; then REPLY=""; return 1; fi
+  REPLY=$w1
 }
 
 # cmd_hash TEXT: REPLY = a number for TEXT, to tell two forms of a command apart without keeping
@@ -468,11 +487,12 @@ cmd_hash() {
   REPLY=$h
 }
 
-# fail_record CMD: a Bash command failed; keep its head and the hash of its form (last 5).
+# fail_record CMD: a Bash command failed; keep its head, the hash of its form and the names of
+# the variables it set (last 5): `head<TAB>hash<TAB>TZ,NODE_ENV`.
 fail_record() {
-  local head hash f=$NSIT_STATE/$NSIT_SID.fail l keep="" k=0
+  local head hash env f=$NSIT_STATE/$NSIT_SID.fail l keep="" k=0
   cmd_head "$1" || return 0
-  head=$REPLY
+  head=$REPLY env=$NSIT_CMD_ENV
   cmd_hash "$1"; hash=$REPLY
   state_dir || return 0
   if [ -f "$f" ]; then
@@ -482,26 +502,115 @@ fail_record() {
     done < "$f"
   fi
   while [ $k -ge 5 ]; do keep=${keep#*"$NSIT_NL"}; k=$((k - 1)); done
-  printf '%s%s\t%s\n' "$keep" "$head" "$hash" > "$f"
+  printf '%s%s\t%s\t%s\n' "$keep" "$head" "$hash" "$env" > "$f"
   event fail
 }
 
-# fail_pair CMD: a Bash command worked. If a different form of a command that failed in this
-# session, print the nudge to keep the lesson. Retrying the identical form never counts.
+# fail_pair CMD: a Bash command worked. Nudge once to keep the lesson when it is
+#   - a different form of a command that failed in this session (`npm test`, then
+#     `TZ=UTC npm test`); the identical form working is a flaky failure, never a lesson;
+#   - or another command that sets a variable the last failure didn't (`npm run test:unit`
+#     failed, then `TZ=UTC sh run-tests.sh` worked).
+# A piped command (`npm test | tail`) is skipped: its exit status is the last program's, so
+# it doesn't show that the command worked. The nudge is added with say; the caller prints it.
 fail_pair() {
-  local f=$NSIT_STATE/$NSIT_SID.fail head hash l keep="" found=""
+  local f=$NSIT_STATE/$NSIT_SID.fail head hash env l keep="" found="" last="" rest lenv new="" n
   [ -f "$f" ] || return 0
+  l=${1//||/}
+  case $l in *'|'*) return 0 ;; esac
   cmd_head "$1" || return 0
-  head=$REPLY
+  head=$REPLY env=$NSIT_CMD_ENV
   while IFS= read -r l; do
-    if [ "${l%%"$NSIT_TAB"*}" = "$head" ]; then found=${l#*"$NSIT_TAB"}; else keep="$keep$l$NSIT_NL"; fi
+    [ -n "$l" ] || continue
+    if [ "${l%%"$NSIT_TAB"*}" = "$head" ]; then rest=${l#*"$NSIT_TAB"}; found=${rest%%"$NSIT_TAB"*}
+    else keep="$keep$l$NSIT_NL"; last=$l
+    fi
   done < "$f"
-  [ -n "$found" ] || return 0
+  if [ -n "$found" ]; then
+    if [ -n "$keep" ]; then printf '%s' "$keep" > "$f"; else rm -f "$f"; fi
+    cmd_hash "$1"; hash=$REPLY
+    if [ "$hash" = "$found" ]; then event retry-worked; return 0; fi
+    event pair
+    say "never-say-it-twice: \`$head\` failed earlier in this session, and this different form of it worked. If the difference is how this project really works (an environment variable, a flag, a folder, a step to run first), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, and why the plain form fails. If the earlier failure was a one-off, ignore this note and don't mention it."
+    return 0
+  fi
+  # Another command: only when it sets a variable that the last failure didn't.
+  # The older failures are then marked `*`: they can still pair with their own command, never
+  # with another one, so one setting nudges once.
+  [ -n "$env" ] && [ -n "$last" ] || return 0
+  rest=${last#*"$NSIT_TAB"}; lenv=""
+  case $rest in *"$NSIT_TAB"*) lenv=${rest#*"$NSIT_TAB"} ;; esac
+  [ "$lenv" = "*" ] && return 0
+  for n in ${env//,/ }; do
+    case ",$lenv," in *",$n,"*) ;; *) new="$new${new:+, }$n" ;; esac
+  done
+  [ -n "$new" ] || return 0
+  keep=${keep%"$last$NSIT_NL"}
+  rest=$keep keep=""
+  while [ -n "$rest" ]; do
+    l=${rest%%"$NSIT_NL"*}; rest=${rest#*"$NSIT_NL"}
+    n=${l#*"$NSIT_TAB"}; keep="$keep${l%%"$NSIT_TAB"*}$NSIT_TAB${n%%"$NSIT_TAB"*}$NSIT_TAB*$NSIT_NL"
+  done
   if [ -n "$keep" ]; then printf '%s' "$keep" > "$f"; else rm -f "$f"; fi
-  cmd_hash "$1"; hash=$REPLY
-  if [ "$hash" = "$found" ]; then event retry-worked; return 0; fi
   event pair
-  json_context PostToolUse "never-say-it-twice: \`$head\` failed earlier in this session, and this different form of it worked. If the difference is how this project really works (an environment variable, a flag, a folder, a step to run first), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, and why the plain form fails. If the earlier failure was a one-off, ignore this note and don't mention it."
+  say "never-say-it-twice: \`${last%%"$NSIT_TAB"*}\` failed earlier in this session, and \`$head\` worked with $new set. If that setting is how this project really runs it (not a one-off), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, with which setting, and why the plain form fails. If not, ignore this note and don't mention it."
+}
+
+# fail_markers CMD OUTPUT: a Bash command worked as a whole, but printed the exit status of its
+# parts (`npm test; echo "exit=$?"; TZ=UTC npm test; echo "exit=$?"`). Read the markers in the
+# output, in memory only, and treat each part like a command of its own: a part with a non-zero
+# status is recorded as a failure, a part with 0 may pair with it. Succeeds if it found a marker.
+# Parts are split at ; && || and newlines (a ; inside quotes splits too: the markers then don't
+# line up, and nothing is found). Only `echo ... $?` is read, and a piped part is skipped.
+# Cost: only the last 32 KB of the output is read, matched from the last marker backwards, and
+# every search is guarded by a quick `case`: bash's `${x#*pat}` is quadratic on a long string.
+fail_markers() {
+  local s=$1 out=$2 sep=$'\037' seg prev="" pre="" t rest prefix code re i k=0 from
+  local -a parts prefixes codes
+  s=${s//&&/$sep}; s=${s//||/$sep}; s=${s//;/$sep}; s=${s//$'\n'/$sep}
+  s="$s$sep"
+  while [ -n "$s" ]; do
+    seg=${s%%"$sep"*}; s=${s#*"$sep"}
+    seg=${seg#"${seg%%[![:space:]]*}"}; seg=${seg%"${seg##*[![:space:]]}"}
+    [ -n "$seg" ] || continue
+    case $seg in
+      echo[[:space:]]*'$?'*)
+        [ -n "$prev" ] || continue
+        t=${seg#echo}; t=${t#"${t%%[![:space:]]*}"}
+        prefix=${t%%'$?'*}; prefix=${prefix//\"/}; prefix=${prefix//\'/}
+        case $prev in *'|'*) prev="" ;; esac   # piped: its status says nothing about it
+        parts[k]=$prev prefixes[k]=$prefix; k=$((k + 1))
+        prev="" ;;
+      export[[:space:]]*=*) pre="$pre$seg; " ;;
+      *) prev="$pre$seg" ;;
+    esac
+  done
+  [ $k -gt 0 ] || return 1
+  [ ${#out} -gt 32768 ] && out=${out:${#out}-32768}
+  out=$'\n'$out
+  re=$'(.*)\n([0-9]+)(\n|$)'
+  from=$k i=$((k - 1))
+  while [ $i -ge 0 ]; do
+    prefix=${prefixes[i]} code=""
+    if [ -n "$prefix" ]; then
+      while :; do
+        case $out in *"$prefix"[0-9]*) ;; *) break ;; esac
+        t=${out%"$prefix"*}; rest=${out:${#t}+${#prefix}}; out=$t
+        code=${rest%%[!0-9]*}
+        [ -n "$code" ] && break
+      done
+    elif [[ $out =~ $re ]]; then
+      code=${BASH_REMATCH[2]}; out=${BASH_REMATCH[1]}
+    fi
+    [ -n "$code" ] || break
+    codes[i]=$code from=$i i=$((i - 1))
+  done
+  [ $from -lt $k ] || return 1
+  for ((i = from; i < k; i++)); do
+    [ -n "${parts[i]}" ] || continue
+    if [ "${codes[i]}" != 0 ]; then fail_record "${parts[i]}"; else fail_pair "${parts[i]}"; fi
+  done
+  return 0
 }
 
 # --- S3: task rules ----------------------------------------------------------------------------

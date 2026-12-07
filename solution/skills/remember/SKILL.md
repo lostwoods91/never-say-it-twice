@@ -19,6 +19,7 @@ Keep:
 
 Skip:
 - the task itself ("fix this bug"), and details that only matter for this task;
+- a one-off exception to a rule that the user asks for ("edit gen/api.ts directly this time"): make the change, but don't add it to the rule. No "Exception:" lists: the plugin already counts each break of a watched rule. Change the rule only when the user corrects it ("the generator lives in another repo") or says it no longer holds;
 - what the instructions already say;
 - your own guesses: keep only what the user said or confirmed.
 

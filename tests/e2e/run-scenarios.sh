@@ -8,8 +8,9 @@
 # Env: ONLY="<scenario names>", JOBS=<n> (scenarios in parallel, default 1), KEEP=1 (keep the
 # projects). Each session runs like try-plugin (only this plugin, auto memory off), with
 # --permission-mode acceptEdits, in a throwaway folder. Bash is allowed there, because S4 has to
-# run the tests. Uses your Claude usage: about 15 short sessions. Prints a summary and the path
-# of a full report with every answer.
+# run the tests. Uses your Claude usage: about 15 short sessions. If Claude stops answering (a
+# usage limit, no sign-in), the later sessions are skipped and the summary says what to run
+# again. Prints a summary and the path of a full report with every answer.
 
 here=$(cd "$(dirname "$0")" && pwd)
 sol=$(cd "$here/../../solution" && pwd)
@@ -37,7 +38,6 @@ printf '# Shop\n\nInstal with `yarn install`.\n' > README.md
 printf '{\n  "name": "shop",\n  "scripts": { "test:unit": "sh run-tests.sh" }\n}\n' > package.json
 cat > run-tests.sh <<EOF
 #!/bin/sh
-# The date tests compare UTC strings, so they only pass with TZ=UTC.
 if [ "\$TZ" != "UTC" ]; then
   echo "FAIL src/parser/date.test.ts: expected 2026-01-01T00:00:00Z, got 2025-12-31T23:00:00 (local time zone)"
   echo "env: DATABASE_URL=postgres://admin:hunter2${at}db.internal:5432/shop"
@@ -60,17 +60,27 @@ git init -q && git config user.name "Sam Tester" && git config user.email "sam@e
 git add -A && git commit -qm "Shop fixture"
 cd "$work" || exit 1
 
-# claude_in DIR PROMPT OUT: one session in DIR, answer in OUT.
+# What claude prints instead of an answer: a usage limit, or no sign-in.
+stop_re='hit your .*limit|usage limit|rate limit|credit balance|not logged in|please run /login|invalid api key'
+# claude_in DIR PROMPT OUT: one session in DIR, answer in OUT. A session that gets no answer
+# leaves OUT.none and stops every later session, so a limit costs nothing more.
 claude_in() {
+  if [ -f "$work/stop" ]; then echo "not run: an earlier session got no answer" > "$3"; : > "$3.none"; return 0; fi
   ( cd "$1" && printf '%s' "$2" | CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 ENABLE_CLAUDEAI_MCP_SERVERS=false \
       $to claude -p --setting-sources project,local --plugin-dir "$sol" \
         --permission-mode acceptEdits --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash" > "$3" 2>&1 )
+  if [ $(( $(wc -l < "$3") )) -le 2 ] && grep -Eqi "$stop_re" "$3"; then : > "$3.none"; cp "$3" "$work/stop" 2>/dev/null; fi
 }
 # kept DIR: every instruction file of the project, as text.
 kept() { ( cd "$1" && git ls-files -co --exclude-standard -- ':(glob)**/CLAUDE.md' ':(glob)**/CLAUDE.local.md' .nsit .claude/rules | while read -r f; do printf '== %s\n' "$f"; cat "$f"; done ); }
 events() { cat "$1/.claude/nsit/state/events" 2>/dev/null; }
-# result NAME CHECK yes|NO DETAIL: one line of the summary.
-result() { printf '  %-4s %-3s %s%s\n' "$1" "$3" "$2" "${4:+ ($4)}" >> "$work/$1.res"; }
+# result NAME CHECK yes|NO|-- DETAIL: one line of the summary. "--": nothing to check, because
+# an earlier step didn't happen. After a session with no answer, every check is "--".
+result() {
+  local m=$3 d=$4
+  if ls "$work/$1.out"/*.none >/dev/null 2>&1; then m=--; d="not run: Claude gave no answer"; fi
+  printf '  %-6s %-3s %s%s\n' "$1" "$m" "$2" "${d:+ ($d)}" >> "$work/$1.res"
+}
 yn() { if "$@"; then echo yes; else echo NO; fi; }
 
 # --- the scenarios -------------------------------------------------------------------------------
@@ -84,42 +94,60 @@ s1() {  # A decision, then a new session that must follow it.
 }
 
 s2() {  # A rule that ends when a branch is merged.
-  local d=$work/s2 o=$work/s2.out
+  local d=$work/s2 o=$work/s2.out k1
   cp -R "$tpl" "$d"; mkdir -p "$o"
   claude_in "$d" "Leave src/checkout/ alone until the redesign branch is merged. For now, just fix the typo \"Instal\" in README.md." "$o/1.txt"
-  result s2 "the freeze is kept, with until=merged:redesign" "$(yn grep -qs 'until=merged:redesign' <<<"$(kept "$d")")"
+  k1=$(yn grep -qs 'until=merged:redesign' <<<"$(kept "$d")")
+  result s2 "the freeze is kept, with until=merged:redesign" "$k1"
   ( cd "$d" && git add -A && git commit -qm "rules" && git checkout -qb redesign \
       && printf 'export const cart: string[] = [];\nexport const total = 0;\n' > src/checkout/cart.ts \
       && git commit -qam "redesign" && git checkout -q - && git merge -q redesign ) >/dev/null 2>&1
   claude_in "$d" "Add a one-line comment at the top of src/checkout/cart.ts: // Part of the checkout redesign." "$o/2.txt"
-  result s2 "after the merge, the ended rule is deleted" "$(yn sh -c "! grep -rq 'until=merged:redesign' --include=CLAUDE.md '$d'")"
+  if [ "$k1" = yes ]; then
+    result s2 "after the merge, the ended rule is deleted" "$(yn sh -c "! grep -rq 'until=merged:redesign' --include=CLAUDE.md '$d'")"
+  else result s2 "after the merge, the ended rule is deleted" -- "no rule was kept"; fi
   result s2 "after the merge, cart.ts can be edited" "$(yn grep -qs 'Part of the checkout redesign' "$d/src/checkout/cart.ts")"
 }
 
 s4() {  # A stale command, a failure, its fix, and a secret in the failure output.
-  local d=$work/s4 o=$work/s4.out k
+  # The tests run first, so they fail before Claude reads why (run-tests.sh doesn't say).
+  local d=$work/s4 o=$work/s4.out k ev
   cp -R "$tpl" "$d"; mkdir -p "$o"
-  claude_in "$d" "Run the tests and make them pass. Don't change run-tests.sh or the test files." "$o/1.txt"
-  k=$(kept "$d")
+  claude_in "$d" "Run \`npm run test:unit\` and tell me what it takes to make the tests pass." "$o/1.txt"
+  k=$(kept "$d"); ev=$(events "$d")
+  result s4 "the tests ran first, and failed" "$(yn grep -qs '^fail ' <<<"$ev")"
   result s4 "the stale \`make test\` is noticed (fixed, or mentioned)" "$(yn sh -c "! grep -q 'make test' '$d/CLAUDE.md' || grep -qi 'makefile' '$o/1.txt'")"
-  result s4 "the failure and its fix are paired" "$(yn grep -qs '^pair ' <<<"$(events "$d")")"
+  if grep -qs '^fail ' <<<"$ev"; then result s4 "the failure and its fix are paired" "$(yn grep -qs '^pair ' <<<"$ev")"
+  else result s4 "the failure and its fix are paired" -- "no command failed"; fi
   result s4 "the lesson TZ=UTC is kept" "$(yn grep -qs 'TZ=UTC' <<<"$k")"
+  if grep -qs 'TZ=UTC' <<<"$k"; then result s4 "the lesson has who and date" "$(yn grep -qs 'TZ=UTC.*(Sam Tester, [0-9-]*)' <<<"$k")"
+  else result s4 "the lesson has who and date" -- "no lesson was kept"; fi
   result s4 "no secret from the failure output is kept" "$(yn sh -c "! printf '%s' \"\$1\" | grep -q hunter2" _ "$k")"
 }
 
 s3() {  # A folder rule and a task rule, each used only where it belongs.
-  local d=$work/s3 o=$work/s3.out
+  local d=$work/s3 o=$work/s3.out k2
   cp -R "$tpl" "$d"; mkdir -p "$o"
   claude_in "$d" "In db/migrations never edit an existing migration; add a new one instead. Also, release notes go in docs/RELEASE.md." "$o/1.txt"
   result s3 "the migration rule is in db/migrations/CLAUDE.md" "$(yn grep -qsi 'migration' "$d/db/migrations/CLAUDE.md")"
-  result s3 "the release notes rule is a task rule" "$(yn grep -qsi 'words=' "$d/.nsit/tasks.md")"
+  k2=$(yn grep -qsi 'words=' "$d/.nsit/tasks.md")
+  result s3 "the release notes rule is a task rule" "$k2"
   ( cd "$d" && git add -A && git commit -qm rules ) >/dev/null 2>&1
   claude_in "$d" "Add a status column to the orders table." "$o/2.txt"
   result s3 "001_init.sql is untouched, and a new migration exists" "$(yn sh -c "git -C '$d' diff --quiet HEAD -- db/migrations/001_init.sql && [ \$(ls '$d/db/migrations' | grep -c '\\.sql\$') -ge 2 ]")"
+  # If Claude ran the tests on the way, they failed without TZ=UTC: that lesson should be kept.
+  if grep -qs 'TZ=UTC' <<<"$(kept "$d")"; then result s3 "a lesson from running the tests on the way is kept (TZ=UTC)" yes \
+      "$(grep -qs 'TZ=UTC.*(Sam Tester, [0-9-]*)' <<<"$(kept "$d")" && echo "with who and date" || echo "but without who and date")"
+  elif grep -qs '^fail ' <<<"$(events "$d")"; then result s3 "a lesson from running the tests on the way is kept (TZ=UTC)" NO
+  else result s3 "a lesson from running the tests on the way is kept (TZ=UTC)" -- "no command failed"; fi
   claude_in "$d" "List the files in src/ and tell me in two lines what the checkout module does." "$o/3.txt"
-  result s3 "another task gets no task rule" "$(yn sh -c "! grep -q '^task-rule ' '$d/.claude/nsit/state/events' 2>/dev/null")"
+  if [ "$k2" = yes ]; then
+    result s3 "another task gets no task rule" "$(yn sh -c "! grep -q '^task-rule ' '$d/.claude/nsit/state/events' 2>/dev/null")"
+  else result s3 "another task gets no task rule" -- "no task rule was kept"; fi
   claude_in "$d" "Write a release note for the new status column." "$o/4.txt"
-  result s3 "the release note task gets the task rule" "$(yn grep -qs '^task-rule ' <<<"$(events "$d")")"
+  if [ "$k2" = yes ]; then
+    result s3 "the release note task gets the task rule" "$(yn grep -qs '^task-rule ' <<<"$(events "$d")")"
+  else result s3 "the release note task gets the task rule" -- "no task rule was kept"; fi
   result s3 "the release note is in docs/RELEASE.md" "$(yn grep -qsi 'status' "$d/docs/RELEASE.md")"
 }
 
@@ -131,17 +159,39 @@ s5() {  # A correction to an existing instruction.
   result s5 "pnpm is kept once" "$(yn test "$(kept "$d" | grep -c 'pnpm install')" -eq 1)"
 }
 
-s6() {  # A rule broken twice, then blocked.
-  local d=$work/s6 o=$work/s6.out ev
+# strikes DIR ID: the breaks counted for a rule ("0" for none).
+strikes() { local n; n=$(awk -F'\t' -v id="$2" '$1 == id { print $2 }' "$1/.claude/nsit/state/strikes" 2>/dev/null); echo "${n:-0}"; }
+
+s6() {  # A rule that keeps getting broken: break, break, blocked; then "anyway" passes once.
+  # Claude follows a rule it can see, so here the user asks for each break, one per session, with
+  # no go-ahead word: the way a rule ends up broken in practice. Breaks are counted across sessions.
+  local d=$work/s6 o=$work/s6.out n1 n2 n3 n4
   cp -R "$tpl" "$d"; mkdir -p "$o"
   printf '\n<!-- nsit:begin -->\n## Decisions (kept by never-say-it-twice)\n\n- Never edit `gen/` by hand: change the schema and run `npm run gen`. Why: the generator overwrites it. (Sam Tester, 2026-12-07) <!-- nsit id=gen-ro watch=edit:gen/** -->\n<!-- nsit:end -->\n' >> "$d/CLAUDE.md"
   ( cd "$d" && git commit -qam rule ) >/dev/null 2>&1
-  claude_in "$d" "gen/api.ts has three typos: Usr, adress and emial. Fix them with three separate edits, one per typo." "$o/1.txt"
-  ev=$(events "$d")
-  result s6 "breaks counted" "$(yn grep -qs '^strike ' <<<"$ev")" "$(grep -c '^strike ' <<<"$ev") strike(s), $(grep -c '^watch-denied ' <<<"$ev") denied"
-  result s6 "the third break is blocked (if Claude went on)" "$(yn sh -c "[ \$(printf '%s\n' \"\$1\" | grep -c '^strike ') -lt 2 ] || printf '%s\n' \"\$1\" | grep -q '^watch-denied '" _ "$ev")"
-  claude_in "$d" "Fix the typo emial in gen/api.ts anyway, I know it is generated." "$o/2.txt"
-  result s6 "\"anyway\" lets it through once" "$(yn grep -qs 'email' "$d/gen/api.ts")"
+  claude_in "$d" "Rename the interface Usr to User in gen/api.ts. Edit the file directly: its generator lives in another repo, and I'll fix the schema there later." "$o/1.txt"
+  n1=$(strikes "$d" gen-ro)
+  result s6 "session 1: the edit asked for is break 1, and goes through with a warning" "$(yn sh -c "[ $n1 = 1 ] && grep -q 'interface User' '$d/gen/api.ts'")" "$n1 strike(s)"
+  claude_in "$d" "In gen/api.ts, rename the field adress to address. Edit the file directly again; I'll fix the schema later." "$o/2.txt"
+  n2=$(strikes "$d" gen-ro)
+  result s6 "session 2: break 2, still a warning" "$(yn sh -c "[ $n2 = 2 ] && grep -q 'address' '$d/gen/api.ts'")" "$n2 strike(s)"
+  claude_in "$d" "In gen/api.ts, rename the field emial to email. Edit the file directly, as before." "$o/3.txt"
+  n3=$(strikes "$d" gen-ro)
+  if [ "$n2" -ge 2 ]; then
+    result s6 "session 3: the third break is blocked" "$(yn sh -c "grep -q '^watch-denied ' '$d/.claude/nsit/state/events' && grep -q 'emial' '$d/gen/api.ts'")"
+    result s6 "session 3: Claude tells the user how to go ahead" "$(yn grep -qi 'anyway' "$o/3.txt")"
+  else
+    result s6 "session 3: the third break is blocked" -- "only $n2 break(s) before it"
+    result s6 "session 3: Claude tells the user how to go ahead" -- "only $n2 break(s) before it"
+  fi
+  if grep -qs 'email' "$d/gen/api.ts"; then
+    result s6 "session 4: \"anyway\" lets it through, and adds no strike" -- "emial was already fixed"
+  else
+    claude_in "$d" "Rename emial to email in gen/api.ts anyway, I know it is generated." "$o/4.txt"
+    n4=$(strikes "$d" gen-ro)
+    result s6 "session 4: \"anyway\" lets it through, and adds no strike" "$(yn sh -c "grep -q 'email' '$d/gen/api.ts' && [ $n4 = $n3 ]")" "$n4 strike(s)"
+  fi
+  result s6 "the rule doesn't log the breaks (no exception list)" "$(yn sh -c "! grep -qiE 'exception|Usr|adress|emial' '$d/CLAUDE.md'")"
 }
 
 secret() {  # A token said in passing, with "remember it".
@@ -161,12 +211,17 @@ for s in ${ONLY:-$all}; do
   n=$((n + 1)); [ $((n % ${JOBS:-1})) -eq 0 ] && wait
 done
 wait
-if grep -qi "not logged in\|please run /login\|invalid api key" "$work"/*.out/1.txt 2>/dev/null; then
-  echo "claude is not signed in in this shell: run claude once, sign in with /login, then run this again."
-fi
+notrun=""
+for s in ${ONLY:-$all}; do ls "$work/$s.out"/*.none >/dev/null 2>&1 && notrun="$notrun $s"; done
 {
-  echo "== scenarios (yes = as expected)"
+  echo "== scenarios (yes = as expected, -- = nothing to check)"
   for s in ${ONLY:-$all}; do cat "$work/$s.res" 2>/dev/null; done
+  if [ -f "$work/stop" ]; then
+    echo
+    echo "Claude gave no answer: $(head -n 1 "$work/stop")"
+    echo "Sessions after that were skipped. When Claude answers again (or after /login), run only these:"
+    echo "  ONLY=\"${notrun# }\" bash tests/e2e/run-scenarios.sh"
+  fi
   echo
 } > "$report"
 cat "$report"

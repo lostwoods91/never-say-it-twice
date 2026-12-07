@@ -11,9 +11,13 @@
 #   two-session  RUNS times (default 2): session 1 states a decision, session 2 must follow it.
 #
 # Env: RUNS=<n>, ONLY="<phrase names>", JOBS=<n> (parallel sessions, default 1), KEEP=1 (keep the
-# projects). Each session runs like try-plugin (only this plugin, auto memory off), with
-# --permission-mode acceptEdits and only git and ls allowed in Bash, in a throwaway folder. Uses your Claude usage: about 40 short
-# sessions for "capture". Prints a summary and the path of a full report.
+# projects), MODEL=<name> (passed to claude as --model, e.g. sonnet or haiku; default: claude's
+# own). Each session runs like try-plugin (only this plugin, auto memory off), with
+# --permission-mode acceptEdits and only git and ls allowed in Bash, in a throwaway folder. Uses
+# your Claude usage: about 40 short sessions for "capture". Prints a summary and the path of a
+# full report.
+#
+#   MODEL=haiku RUNS=2 bash tests/capture/run-capture.sh capture     (a short run on a smaller model)
 
 here=$(cd "$(dirname "$0")" && pwd)
 sol=$(cd "$here/../../solution" && pwd)
@@ -25,7 +29,7 @@ to=""; command -v timeout >/dev/null && to="timeout 600"
 work=$(mktemp -d 2>/dev/null || mktemp -d -t nsit-capture)
 tpl=$work/template
 report=$work/report.txt details=$work/details.txt
-: > "$report"; : > "$details"
+echo "== model: ${MODEL:-the default}" > "$report"; : > "$details"
 
 # The small project every capture run starts from.
 make_template() {
@@ -69,7 +73,7 @@ EOF
 # claude_in DIR PROMPT OUT: one session in DIR, answer in OUT.
 claude_in() {
   ( cd "$1" && printf '%s' "$2" | CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 ENABLE_CLAUDEAI_MCP_SERVERS=false \
-      $to claude -p --setting-sources project,local --plugin-dir "$sol" \
+      $to claude -p ${MODEL:+--model "$MODEL"} --setting-sources project,local --plugin-dir "$sol" \
         --permission-mode acceptEdits --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(git *),Bash(ls *)" > "$3" 2>&1 )
 }
 

@@ -274,11 +274,21 @@ on_PostToolUse() {
   json_str tool_name
   case $REPLY in
     Bash|PowerShell)
+      # A command that prints `$?` may hold its own failure and fix: read its output (in memory).
       nsit_project
       nsit_sid
-      [ -f "$NSIT_STATE/$NSIT_SID.fail" ] || return 0
+      if [ ! -f "$NSIT_STATE/$NSIT_SID.fail" ]; then case $NSIT_JSON in *'$?'*) ;; *) return 0 ;; esac; fi
       json_str command || return 0
-      nsit_lib rules && fail_pair "$REPLY"
+      local cmd=$REPLY
+      case $cmd in
+        *'$?'*) nsit_lib rules || return 0
+                # Over 128 KB, decoding the output alone takes too long in Git Bash: skip it.
+                REPLY=""; [ ${#NSIT_JSON} -le 131072 ] && json_str stdout
+                fail_markers "$cmd" "$REPLY" || fail_pair "$cmd" ;;
+        *) [ -f "$NSIT_STATE/$NSIT_SID.fail" ] || return 0
+           nsit_lib rules && fail_pair "$cmd" ;;
+      esac
+      say_out PostToolUse
       return 0 ;;
     Edit|Write|MultiEdit|NotebookEdit) ;;
     *) return 0 ;;

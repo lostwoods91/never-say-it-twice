@@ -285,6 +285,15 @@ hd "run-tests.sh" "cd sub && TZ=UTC ./run-tests.sh --verbose"
 hd "npm run build" "env NODE_ENV=production npm run build"
 hd "curl" "curl https://user:pass${at}example.com/x"
 hd "git push origin" "git push origin main"
+hd "sh run-tests.sh" "TZ=UTC sh run-tests.sh"
+hd "npm test" "cd /x && export TZ=UTC && npm test"
+hd "bash a.sh" "bash ./a.sh --x"
+hd "mytool" "mytool $gh_tok"
+cmd_head "env TZ=UTC NODE_ENV=test npm run test:unit"
+check_eq "command head: the names of the variables set, never their values" "TZ,NODE_ENV" "$NSIT_CMD_ENV"
+cmd_head "TZ=UTC npm test" >/dev/null; cmd_head "npm test"
+check_eq "command head: no variables" "" "$NSIT_CMD_ENV"
+if cmd_head "mytool AKIA""ABCDEFGH12345678"; then bad "command head: a head that looks like a secret is dropped" "$REPLY"; else ok; fi
 
 echo "Phase 2 hooks"
 p2=$(mktemp -d 2>/dev/null || mktemp -d -t nsit2)
@@ -323,6 +332,7 @@ EOF
 git -C "$p2" add -A && git -C "$p2" commit -qm init
 out=$(printf '{"session_id":"s-2","source":"startup"}' | h2 SessionStart)
 check_has "audit: no Makefile" '`make test`, but there is no Makefile' "$out"
+check_has "audit: a stale line is fixed as a kept line, with who and date" "in the kept-line format: what to run, Why (for example the setting it needs), who and date" "$out"
 check_has "audit: missing script" 'package.json has no \"lint\" script' "$out"
 check_has "audit: missing path" '`src/old/parser.ts` doesn'"'"'t exist' "$out"
 case $out in *test:unit*) bad "audit: an existing script is not stale" "$out" ;; *) ok ;; esac
@@ -336,15 +346,23 @@ case $(cat "$st2/watch" 2>/dev/null) in *legacy*) bad "index: an ended rule is n
 check_has "index: ended" "legacy" "$(cat "$st2/ended" 2>/dev/null)"
 check_eq "state stays out of git" "" "$(git -C "$p2" status --porcelain --untracked-files=all)"
 
-# S6: break, break, block.
+# S6: break, break, block. strikes_of ID: the count kept for a rule ("" for none).
+strikes_of() { awk -F'\t' -v id="$1" '$1 == id { print $2 }' "$st2/strikes" 2>/dev/null; }
+events_of() { grep -c "^$1 " "$st2/events" 2>/dev/null; }
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
 check_has "watch: break 1 warns" "This is break 1 of 2" "$out"
 check_has "watch: the warning names the rule" 'Never edit `gen/` by hand' "$out"
+check_has "watch: the warning says the break stays out of the rule" "Don't write the break into the rule (no exception lists)" "$out"
+check_eq "strikes: break 1 is counted for its rule" "1" "$(strikes_of gen-ro)"
+check_eq "strikes: other rules have none" "" "$(strikes_of no-force)"
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
 check_has "watch: break 2 warns" "This is break 2 of 2" "$out"
+check_eq "strikes: break 2" "2" "$(strikes_of gen-ro)"
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
 check_has "watch: break 3 is denied" '"permissionDecision":"deny"' "$out"
 check_has "watch: the deny says how to go ahead" "change gen/ anyway" "$out"
+check_has "watch: the deny says breaks stay out of the rule" "Don't write breaks or exceptions into the rule" "$out"
+check_eq "strikes: a denied try adds none" "2" "$(strikes_of gen-ro)"
 out=$(tp Bash command "sed -i 's/1/2/' gen/api.ts" | h2 PreToolUse)
 check_has "watch: a Bash write is denied too" '"permissionDecision":"deny"' "$out"
 out=$(tp Bash command "cat gen/api.ts" | h2 PreToolUse)
@@ -353,16 +371,32 @@ out=$(tp Write file_path "$p2/gen/new.ts" content "x" | h2 PreToolUse --big)
 check_eq "watch: creating a new file is fine" "" "$out"
 out=$(tp Edit file_path "$p2/src/app.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
 check_eq "watch: other files are fine" "" "$out"
+check_eq "strikes: reading, new files and other files add none" "2" "$(strikes_of gen-ro)"
+out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | sed 's/"s-2"/"s-3"/' | h2 PreToolUse --big)
+check_has "strikes: kept across sessions" '"permissionDecision":"deny"' "$out"
+check_eq "strikes: the file holds only rule ids and counts" "" "$(grep -v "^[A-Za-z0-9_-]*$(printf '\t')[0-9]*\$" "$st2/strikes")"
 out=$(pr "Fix the typo in gen/api.ts" | h2 UserPromptSubmit)
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
 check_has "watch: naming the file is not a pass" '"permissionDecision":"deny"' "$out"
 pr "Fix the typo in gen/api.ts anyway, I know it is generated" | h2 UserPromptSubmit >/dev/null
 check_has "watch: go ahead anyway gives a pass" "pass gen-ro" "$(cat "$st2/s-2.turn" 2>/dev/null)"
+n=$(events_of watch-pass)
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
-check_eq "watch: the pass allows it" "" "$out"
+check_has "watch: the pass allows it" "go-ahead for this turn, so this is allowed" "$out"
+check_has "watch: the pass is not kept as an exception" "don't add it to the rule as an exception" "$out"
+case $out in *deny*|*"break "*) bad "watch: a pass neither denies nor counts" "$out" ;; *) ok ;; esac
+out=$(tp Edit file_path "$p2/gen/api.ts" old_string 2 new_string 3 | h2 PreToolUse --big)
+check_has "watch: the pass covers every edit of that turn" "so this is allowed" "$out"
+check_eq "strikes: a pass adds none" "2" "$(strikes_of gen-ro)"
+check_eq "strikes: a pass is logged as a pass" "$((n + 2))" "$(events_of watch-pass)"
 pr "Now update the README" | h2 UserPromptSubmit >/dev/null
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
 check_has "watch: the pass lasts one turn" '"permissionDecision":"deny"' "$out"
+pr "Run git push --force anyway, just this once" | h2 UserPromptSubmit >/dev/null
+out=$(tp Bash command "git push --force origin main" | h2 PreToolUse)
+check_has "watch: a pass before any break" "so this is allowed" "$out"
+check_eq "strikes: and it starts no count" "" "$(strikes_of no-force)"
+pr "Now update the README" | h2 UserPromptSubmit >/dev/null
 out=$(tp Bash command "git push --force origin main" | h2 PreToolUse)
 check_has "watch: a bash rule warns" "This is break 1 of 2" "$out"
 out=$(tp Bash command "git push origin main" | h2 PreToolUse)
@@ -412,6 +446,76 @@ out=$(tp Bash command "npm run lint" | h2 PostToolUse --big)
 check_eq "failure: another script is not a fix" "" "$out"
 tp Bash command "curl https://user:pass${at}example.com/x" | h2 PostToolUseFailure --big
 case $(cat "$st2/s-2.fail" 2>/dev/null) in *pass@*|*example.com*) bad "failure: only the head is kept" ;; *) ok ;; esac
+tp Bash command "npm run test:unit" | h2 PostToolUseFailure --big
+out=$(tp Bash command "cat run-tests.sh" | h2 PostToolUse --big)
+check_eq "failure: reading a file in between is no fix" "" "$out"
+out=$(tp Bash command "TZ=UTC sh run-tests.sh" | h2 PostToolUse --big)
+check_has "failure: another command that sets a variable nudges" '`npm run test:unit` failed earlier in this session, and `sh run-tests.sh` worked with TZ set' "$out"
+case $(cat "$st2/s-2.fail" 2>/dev/null) in *UTC*) bad "failure: a variable's value never reaches the state" ;; *) ok ;; esac
+out=$(tp Bash command "TZ=UTC sh run-tests.sh" | h2 PostToolUse --big)
+check_eq "failure: one setting nudges once, not again for an older failure" "" "$out"
+tp Bash command "npm run build" | h2 PostToolUseFailure --big
+out=$(tp Bash command "TZ=UTC npm run build" | h2 PostToolUse --big)
+check_has "failure: an older failure still pairs with its own command" 'npm run build` failed earlier' "$out"
+rm -f "$st2/s-2.fail"
+tp Bash command "NODE_ENV=test npm test" | h2 PostToolUseFailure --big
+out=$(tp Bash command "NODE_ENV=test npm run test:unit" | h2 PostToolUse --big)
+check_eq "failure: a variable the failure set too is no lesson" "" "$out"
+rm -f "$st2/s-2.fail"
+out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
+check_eq "failure: a setting with no failure before is no lesson" "" "$out"
+tp Bash command "sh a.sh" | h2 PostToolUseFailure --big
+out=$(tp Bash command "sh b.sh" | h2 PostToolUse --big)
+check_eq "failure: another script is not a fix" "" "$out"
+rm -f "$st2/s-2.fail"
+tp Bash command "mytool AKIA""ABCDEFGH12345678" | h2 PostToolUseFailure --big
+case $(cat "$st2"/* 2>/dev/null) in *AKIA*) bad "failure: a head that looks like a secret is not kept" ;; *) ok ;; esac
+
+# S4 inside one command: parts that print their exit status. tpo CMD STDOUT: a Bash success.
+tpo() { local c; json_escape "$1"; c=$REPLY; json_escape "$2"; printf '{"session_id":"s-2","tool_name":"Bash","tool_input":{"command":"%s"},"tool_response":{"stdout":"%s","stderr":"","interrupted":false}}' "$c" "$REPLY"; }
+rm -f "$st2/s-2.fail"; n=$(events_of fail)
+out=$(tpo 'npm run test:unit; echo "exit=$?"; TZ=UTC npm run test:unit; echo "exit=$?"' "FAIL src/parser/date.test.ts: expected 2026-01-01T00:00:00Z
+env: DATABASE_URL=postgres://admin:hunter2${at}db/app
+exit=1
+PASS 3 tests
+exit=0" | h2 PostToolUse --big)
+check_has "markers: a failure and its fix in one command nudge" '`npm run test:unit` failed earlier in this session, and this different form of it worked' "$out"
+check_eq "markers: the failed part is counted as a failure" "$((n + 1))" "$(events_of fail)"
+case $(cat "$st2"/* 2>/dev/null) in *hunter2*|*UTC*) bad "markers: no output and no value reaches the state" ;; *) ok ;; esac
+n=$(events_of retry-worked)
+out=$(tpo 'npm test; echo "exit=$?"; npm test; echo "exit=$?"' "boom
+exit=1
+ok
+exit=0" | h2 PostToolUse --big)
+check_eq "markers: the identical command failing, then working, is flaky: no nudge" "" "$out"
+check_eq "markers: and it is counted as flaky" "$((n + 1))" "$(events_of retry-worked)"
+out=$(tpo 'npm test; echo $?; TZ=UTC npm test; echo $?' "boom
+1
+ok
+0" | h2 PostToolUse --big)
+check_has "markers: a bare echo \$? is read too" 'npm test` failed earlier' "$out"
+out=$(tpo 'npm test; echo "exit=$?"; export TZ=UTC; npm test; echo "exit=$?"' "exit=1
+exit=0" | h2 PostToolUse --big)
+check_has "markers: an export in an earlier part counts" 'npm test` failed earlier' "$out"
+rm -f "$st2/s-2.fail"
+out=$(tpo 'npm run lint; echo "exit code: $?"' "error
+exit code: 2" | h2 PostToolUse --big)
+check_eq "markers: a failure alone says nothing yet" "" "$out"
+check_has "markers: and is kept for later" "npm run lint" "$(cat "$st2/s-2.fail" 2>/dev/null)"
+out=$(tp Bash command "npm run lint -- --fix" | h2 PostToolUse --big)
+check_has "markers: a later call with a different form pairs with it" 'npm run lint` failed earlier' "$out"
+tp Bash command "npm test" | sed 's/"tool_input"/"error":"Exit code 1","tool_input"/' | h2 PostToolUseFailure --big
+out=$(tpo 'TZ=UTC npm test 2>&1 | tail -3; echo "exit=$?"' "ok
+exit=0" | h2 PostToolUse --big)
+check_eq "markers: a piped part shows nothing about the command: no nudge" "" "$out"
+out=$(tp Bash command "TZ=UTC npm test 2>&1 | tail -5" | h2 PostToolUse --big)
+check_eq "failure: a piped command that works is no fix either" "" "$out"
+check_has "failure: and the failure is still there" "npm test" "$(cat "$st2/s-2.fail" 2>/dev/null)"
+rm -f "$st2/s-2.fail"
+out=$(tpo 'test $? -eq 0 && echo fine' "fine" | h2 PostToolUse --big)
+check_eq "markers: \$? with no marker in the output is nothing" "" "$out"
+cmd_head "npm run test:unit; echo x"; check_eq "command head: ends at ;" "npm run test:unit" "$REPLY"
+cmd_head "npm test|tail -3"; check_eq "command head: ends at |" "npm test" "$REPLY"
 
 # S3: task rules, shown when a message uses their words.
 mkdir -p "$p2/.nsit"

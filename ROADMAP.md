@@ -159,7 +159,7 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
 - [x] S3 scope: folder `CLAUDE.md` files and native `paths:` rules, plus task rules matched by word on the prompt. Task rules live outside `.claude/`, because every write there asks for approval.
 - [x] S5 clean: in-place edits guided by the skill. After a write, warn about package-manager contradictions and exact duplicates.
 - [x] README "What it writes, and where" and "Warn or block".
-- [ ] End to end: `tests/e2e/run-scenarios.sh` plays S1–S6 and the secret case across sessions with a real Claude (built, waiting for a signed-in run).
+- [x] End to end: `tests/e2e/run-scenarios.sh` plays S1–S6 and the secret case across sessions with a real Claude. First full run on 7 Dec: 18 of 22 checks as expected. The S4 pairing and the S6 strikes didn't come up, and one task limit was kept as a rule; the fixes are listed under phase 3.
 
 ### Phase 3: test and tune (Mon–Tue)
 
@@ -171,6 +171,48 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
 - the README "extensions and limits" section is written.
 
 - [ ] Play S1–S6 with `./try-plugin` on both projects, and fix what fails.
+- [ ] Capture on smaller models: a short run of `tests/capture/run-capture.sh capture` with `MODEL=sonnet`, then `MODEL=haiku` (`RUNS=2`), to see whether capture still holds when the judges' model is weaker.
+- Fixes from the first end-to-end run (7 Dec):
+  - [ ] A limit on the current task is not a rule. "Run the tests and make them pass. Don't change run-tests.sh" was kept as a rule, with a watch. Tell the primer, the nudge and the skill that limits on the task at hand are part of the task. Consider not counting a weak "don't + verb" that follows a request in the same message. Add that prompt to the capture controls.
+  - [ ] Deleting the last kept line of a section leaves its heading and the `nsit` markers behind. The ended-rule message and the skill should remove an empty section too.
+  - [x] S4 never failed: the fixture's `run-tests.sh` gave the reason in a comment, so Claude read it and put `TZ=UTC` into `package.json` without a failing run. The comment is gone, and the prompt now runs the tests first ("Run `npm run test:unit` and tell me what it takes to make the tests pass"). A new check says whether a command failed; the pairing check shows `--` when none did. Run on 7 Dec: the tests failed, the fix was paired, and Claude rewrote the stale `make test` line as `TZ=UTC npm run test:unit`, with why.
+  - [x] The `TZ=UTC` lesson wasn't kept. In S3, a test command failed and Claude then got `TZ=UTC sh run-tests.sh` to work, a different head, so nothing was paired. Claude only offered to fix the stale `make test` line, because the audit told it to offer. Changes:
+    - pairing also nudges when another command works with a variable the last failure didn't set. The nudge names the variable, never its value. It nudges once per setting: the older failures are then marked so they only pair with their own command;
+    - the head keeps a script's name (`sh run-tests.sh`, `bash a.sh`), so two different scripts don't pair. Words over 24 characters are left out, and a head that still looks like a secret isn't kept;
+    - `export TZ=UTC && …` is read like `TZ=UTC …`;
+    - the stale-line note now tells Claude to mention a stale line once, and to fix it in place with Edit once it has run what works instead.
+
+    S3 has a new check for that lesson, `--` when no command failed. A step run first is still missed: the identical command working after another one counts as flaky. Run on 7 Dec: no command failed in S3 this time, and Claude still rewrote the stale line as `TZ=UTC yarn test:unit`, so this lesson came from the stale-line note. Pairing a different command has only fixture tests so far.
+  - [x] S6 never broke the rule: Claude read it and asked before editing `gen/`, so only the "anyway" pass ran. Now four sessions: the user asks for one edit of `gen/` by hand in each, with no go-ahead word, so the first two are breaks with a warning and the third is denied. In the fourth, "anyway" lets it through, and the check reads the counter to confirm the pass added no strike. Fixture tests now read the counter itself:
+    - per rule;
+    - unchanged by a deny, a read, a new file or a pass;
+    - kept across sessions;
+    - holding only ids and counts.
+
+    A pass before any break starts no count. A stand-in `claude` that runs the real hooks gives break, break, deny, pass, with the count left at 2. Run on 7 Dec with a real Claude: the same, and after the deny Claude offered "change gen/ anyway", fixing the schema upstream, or dropping the rule.
+  - [x] Breaks and passes get written into the rule. In S6, Claude kept rewriting the `gen/` rule with an "Exception:" list of every hand edit (`Usr`, `adress`, then `emial`), one more after each break and after the pass. The break counter already keeps that history, and the list makes the rule longer and blurs it. Fixed:
+    - the strike warning and the deny now say not to write breaks or exceptions into the rule;
+    - a pass now tells Claude it is allowed and is a one-off, not an exception to add;
+    - the skill's "Skip" list adds one-off exceptions. A real correction stays, such as "the generator lives in another repo".
+
+    S6 has a new check that the rule ends with no exception list. Rerun on 7 Dec: no exception list. Claude corrected the rule once ("the generator's repo… there is no `gen` script here"). It didn't touch the rule after break 2, and after the pass it said it "treated this as a one-off".
+  - [x] Stale-line fixes skip who and when. The `make test` fixes in S3 and S4 had the command and why, but no `(who, date)`, unlike the S5 in-place edit. The stale-line note now asks for the kept-line format: what to run, Why, who and date, and the nsit id comment. S4 has a new check for who and date, and S3's lesson check says whether they are there. Rerun on 7 Dec: both `TZ=UTC` lines now have Why, `(Sam Tester, 2026-12-07)` and an nsit id.
+  - [x] A failure inside a command that exits 0 went unseen. In the S4 rerun, Claude ran both forms in one Bash call, `npm run test:unit; echo "exit=$?"; TZ=UTC npm run test:unit; echo "exit=$?"`. The call exited 0, so no failure was recorded and nothing was paired; the lesson was still kept, through the stale-line note. Now, when a command that worked contains `$?`, the PostToolUse hook reads its output, in memory only:
+    - The command is split into parts at `;`, `&&`, `||` and newlines.
+    - Each `echo … $?` part is matched to the marker it prints (`exit=1`, `Exit code: 0`, or a bare number).
+    - Each part before an echo is then treated as a command of its own: a non-zero status is recorded as a failure, and a 0 may pair with it.
+    - An identical retry in the same call is still flaky.
+    - An `export X=1;` part counts for the parts after it.
+    - Two pairings in one call give one hook output.
+    - The command head now ends at `;` and `|`.
+    - A piped part, or a piped command that works (`… | tail`), is never taken as a fix: its exit status is the last program's. Before this, `npm test 2>&1 | tail` after a failing `npm test` gave a false nudge.
+
+    Cost: bash's `${x#*pat}` took 46 s on 400 KB of output with no match, so the search only looks at the last 32 KB, matches from the last marker backwards, and checks with a quick `case` first. Payloads over 128 KB skip the markers, because decoding the output alone takes 0.5 s at 400 KB. In Git Bash the hook takes about 80 ms with no `$?` and at most about 180 ms with one, including the hook's own start. 16 fixture tests.
+
+    S4 rerun on 7 Dec: the markers weren't tried. This time Claude printed a separator instead of `$?`, `npm run test:unit; echo "---"; TZ=UTC npm run test:unit`, so again no failure was seen. The lesson was kept with who and date, through the stale-line note, for the third run in a row. Claude first tried PowerShell twice; the runner allows only Bash.
+  - [ ] Pair both forms in one call, without exit codes. When one call runs the same command twice and the later form differs (a setting, a flag), the plugin could nudge on the call's shape: "if the first form failed, and the difference is how the project runs it, keep the lesson". `a || b` is stronger: `b` runs only if `a` failed.
+  - [ ] An S4 variant with no stale line: `CLAUDE.md` says `npm run test:unit`, which is right but incomplete. Without the stale-line note, it shows whether the primer and the pairing alone get the `TZ=UTC` lesson kept.
+  - [ ] PowerShell on Windows: Claude prefers it when it is allowed. `$env:TZ = "UTC"; npm run test:unit` isn't read as a setting, so neither pairing works. The judges likely run macOS or Linux, where there is no PowerShell tool.
 - [ ] **Mon evening:** record a first version of the video on a project with no client code.
 - Improvements, in this order, while time allows:
   1. [ ] Deny the exact failing form once, with the fix. Test with flaky commands that fail at random and pass when retried unchanged: neither a lesson nor a deny may come out of them. If false lessons still slip through, this stays a warning.
@@ -314,3 +356,7 @@ In two large Unreal Engine projects, with about 23,000 and 77,000 tracked files 
   - After a write, only conflicts that involve the written file are reported; the session start reports them all.
   - `lib/rules.sh` and `lib/secrets.sh` are sourced only by the hooks that need them. In Git Bash, an Edit hook with one watch rule costs about 5 ms more than with none, and the session start with the audit about 160 ms in a small repo.
   - Left for phase 3: re-checking `until=` after a `git merge` or `git pull` in the middle of a session, watches from lines people wrote by hand, and the lockfile check.
+- **7 Dec, the first end-to-end run.**
+  - The first try hit the usage limit before any answer. The runner now skips the sessions after one that gets no answer, marks their checks `--` and says what to run again. A check that depends on an earlier step that didn't happen shows `--` too, instead of passing on nothing.
+  - The full run: 18 of 22 checks as expected. The parser decision was kept in `src/parser/CLAUDE.md`, and the next session's date parser returned `Result`. The checkout freeze was kept with `until=merged:redesign`, and after the merge Claude deleted it and edited `cart.ts`. The migration rule went to `db/migrations/CLAUDE.md`, and a new migration was added instead of an edit. The release-notes rule went to `.nsit/tasks.md`, came back only for the release note, and the note went to `docs/RELEASE.md`. "We moved to pnpm" replaced the yarn line in place. A token in a prompt was warned about and kept nowhere. Most answers pointed out the stale `make test` and offered to fix it.
+  - The misses: S4 had no failure to pair and kept no `TZ=UTC` lesson, and S6 counted no breaks. A task limit was kept as a rule in S4. All are listed under phase 3.
