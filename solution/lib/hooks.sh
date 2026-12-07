@@ -62,15 +62,38 @@ cue_check() {
   ap="('|$rq)"   # a straight or a curly apostrophe
   verbs="use|run|edit|change|touch|commit|push|call|add|write|modify|delete|remove|merge|import|throw|return|put|store|log|create|rename|move|install|upgrade|bump|deploy|ship|hardcode|skip|disable|enable|build|test|start|keep|leave|forget|check|ask|mock|rely|depend|mix|catch|print"
   strong="from now on|going forward|from here on|in (the )?future|(always|never) ($verbs)|don$ap?t ever|do not ever|remember (that|to|this)|keep in mind|we$ap?re using|we are using|we use|we (have |${ap}ve )?(moved|switched|migrated)|(moved|switched|migrated) (over )?(to|from)|stop using|leave [^ ]+ alone|hands off|the rule is|our convention"
-  weak="(don$ap?t|do not) ($verbs)|instead of|no longer|anymore|next time|make sure|rather than|always|never|must|mustn$ap?t|prefer|preferred|convention|policy|avoid|only use|until|unless|important"
+  weak="(don$ap?t|do not) ($verbs)|instead of|no longer|anymore|next time|make sure|rather than|always|never|must|mustn$ap?t|prefer|preferred|convention|policy|avoid|only use|until|unless|important|agreed|only now|from here|goes in|fyi|heads[- ]up"
   excl="never[- ]say[- ]it[- ]twice|never mind|nevermind|don$ap?t worry|no worries|don$ap?t bother|don$ap?t know|do not know|don$ap?t understand|don$ap?t see|not sure"
+  # Words that make a strong cue part of a question ("I never understood why we use yarn",
+  # "should we stop using moment.js?"): a question decides nothing yet.
+  local ask="why|whether|wonder|wondering|understand|understood|how come|should we|shall we|can we|could we|do we|are we|did we|have we|is it|is there"
+  local q m w first="" pre t
   NSIT_CUE=none NSIT_CUE_WORDS=""
   shopt -s nocasematch
   # Drop phrases that sound like cues but aren't ("never mind").
   while [[ $p =~ $excl ]] && [ $i -lt 20 ]; do p=${p/"${BASH_REMATCH[0]}"/ }; i=$((i + 1)); done
-  local re_strong="$b($strong)$b" re_weak="$b($weak)$b"
-  if [[ $p =~ $re_strong ]]; then
-    NSIT_CUE=strong NSIT_CUE_WORDS=${BASH_REMATCH[1]}
+  local re_strong="$b($strong)$b" re_weak="$b($weak)$b" re_ask="$b($ask)$b"
+  # The first strong cue that isn't asked about, in its own sentence. Not in a big paste: string
+  # operations are slow on big text in Git Bash, so there only the first cue counts.
+  q=$p i=0
+  if [ ${#p} -gt 8192 ]; then
+    [[ $p =~ $re_strong ]] && NSIT_CUE=strong NSIT_CUE_WORDS=${BASH_REMATCH[1]}
+  else
+    while [[ $q =~ $re_strong ]] && [ $i -lt 10 ]; do
+      m=${BASH_REMATCH[0]} w=${BASH_REMATCH[1]} i=$((i + 1))
+      [ -n "$first" ] || first=$w
+      pre=${q%%"$m"*}; pre=" ${pre##*[.!?]} "
+      if [[ $pre =~ $re_ask ]]; then q=${q/"$m"/ }; continue; fi
+      NSIT_CUE=strong NSIT_CUE_WORDS=$w
+      break
+    done
+  fi
+  # A message that ends with a question mark is weak at most.
+  t='[?][[:space:]]*$'
+  [ "$NSIT_CUE" = strong ] && [[ $p =~ $t ]] && NSIT_CUE=weak
+  if [ "$NSIT_CUE" != none ]; then :
+  elif [ -n "$first" ]; then
+    NSIT_CUE=weak NSIT_CUE_WORDS=$first
   elif [[ $p =~ $re_weak ]]; then
     NSIT_CUE=weak NSIT_CUE_WORDS=${BASH_REMATCH[1]}
     # A "don't + verb" right after a request limits that request ("Run the tests and make them

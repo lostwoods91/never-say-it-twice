@@ -53,7 +53,7 @@ The comment at the end holds keys for the plugin's hooks, such as `until=merged:
 Four small pieces get Claude to do it:
 
 1. **At session start**, a short note tells Claude who it is working with (the git user), today's date, where things go, and the format.
-2. **When your message sounds like a decision** ("from now on", "we moved to", "never edit…", "instead of"), a one-line nudge reminds Claude to keep it. A limit on what you just asked ("make the tests pass, but don't change run-tests.sh") is part of that task, not a rule, so it gets no nudge.
+2. **When your message sounds like a decision** ("from now on", "we moved to", "never edit…", "instead of"), a one-line nudge reminds Claude to keep it. A limit on what you just asked ("make the tests pass, but don't change run-tests.sh") is part of that task, not a rule, so it gets no nudge. A question ("should we stop using moment.js?") decides nothing yet, so it gets the nudge at most, never the backstop below.
 3. **The `remember` skill** has the details: what to keep and what not to, how to find and change an existing line, examples. It never keeps a secret: given a token, Claude keeps only the name of the variable that holds it.
 4. **A backstop.** If your message clearly sounded like a decision and Claude was about to finish without writing anything, the plugin asks it once to record it, or to finish without comment.
 
@@ -71,19 +71,19 @@ Everything stays inside your project, in files you can read and review in `git d
 | Rules for a file pattern across folders | `.claude/rules/nsit-<topic>.md`, with `paths:` | Claude Code, when a matching file is touched | Yes |
 | The plugin's own notes | `.claude/nsit/state/` | The plugin's hooks | No: the folder ignores itself |
 
-The plugin's notes are small: session flags, rule ids and paths, strike counts, and the first words of a failed command (`npm test`) with the names of the variables it set (`TZ`, never `UTC`) and a number computed from its exact form, to tell two forms apart. They never hold your prompts, command output, file contents or rule text.
+The plugin's notes are small: session flags, rule ids and paths, strike counts, the commit an `until=merged` branch pointed to when its rule was kept, and the first words of a failed command (`npm test`) with the names of the variables it set (`TZ`, never `UTC`) and a number computed from its exact form, to tell two forms apart. They never hold your prompts, command output, file contents or rule text.
 
 Some rules carry keys in their comment, which the hooks act on:
 
-- `until=merged:<branch>`, `until=gone:<path>`, `until=date:<YYYY-MM-DD>`: the rule ends. At session start the plugin checks the condition. Once it is met, the rule's guard stops, and Claude is told to delete the line.
-- `watch=edit:<glob>` or `watch="bash:<command>"`: the plugin counts the times the rule is broken (see below). Lines people wrote by hand are watched too when they clearly forbid a path or a command, with no condition: "Never edit `gen/` by hand", "Leave `src/checkout/` alone", "Don't run `make deploy` locally". A line with "until", "unless", "if" or "without" in the same clause is followed by Claude but not counted.
+- `until=merged:<branch>`, `until=gone:<path>`, `until=date:<YYYY-MM-DD>`: the rule ends. At session start the plugin checks the condition. Once it is met, the rule's guard stops, and Claude is told to delete the line. A branch made just now, with no commits of its own, is already part of main, so it doesn't count as merged: the plugin notes where the branch stood when the rule was kept (and reads the branch's reflog) and waits until the branch has work of its own in main. A branch deleted after its merge counts when a merge commit since the rule's date names it ("Merge branch 'redesign'", "Merge pull request #12 from me/redesign").
+- `watch=edit:<glob>` or `watch="bash:<command>"`: the plugin counts the times the rule is broken (see below). Lines people wrote by hand are watched too when they clearly forbid a path or a command, with no condition: "Never edit `gen/` by hand", "Leave `src/checkout/` alone", "Don't run `make deploy` locally". A line with "until", "unless", "if" or "without" in the same clause is followed by Claude but not counted, and so is a command forbidden in one place only ("Don't run `npm install` in `packages/legacy`").
 - `words=<word>,<word>`: in a task rule, the words that bring it back; in a folder rule, words of requests that lead into the folder without naming it.
 
 At each session start, the plugin also reads every instruction file and tells Claude about:
 - **ended rules**;
-- **stale lines**, such as `make test` with no Makefile, `npm run lint` with no such script, or a backticked path that no longer exists. Claude mentions one once, and fixes it in place after it has run what works instead;
+- **stale lines**, such as `make test` with no Makefile, `npm run lint` with no such script, or a backticked path that no longer exists. Claude mentions one once, and fixes it in place after it has run what works instead. When the plugin can't be sure, it says nothing: a pattern rule (`build-%:`), an included Makefile, `make -f`, a workspace named by package name rather than path;
 - **a secret already kept**;
-- **two lines that disagree**, such as `yarn install` and `pnpm install`, or **say the same thing twice**.
+- **two lines that disagree**, such as `yarn install` and `pnpm install`, or **say the same thing twice** (compared without case, backticks or punctuation).
 
 After a write to an instruction file, it checks the new lines in the same way.
 
@@ -120,6 +120,8 @@ What it doesn't do, or does only in part:
 - **Secrets are found by shape:** known token formats, URLs with a password, Authorization headers, values given to a secret's name, long key-like values on a line that names a secret, and the values in your `.env` files. A secret with none of these shapes gets through: a plain lower-case word as a password, or a key on a line that doesn't say what it is. In a message over 32 KB (a pasted log), the plugin reads only the first and last 16 KB line by line, to stay fast; the write gate reads every line of what is written.
 - **A shell command that writes a kept file** is checked as a whole: if it holds a secret, it is blocked, even when it removes one (`sed -i '/…/d'`). Claude is told to use Edit, which checks only what it adds. A file copied in with `cp` or `mv` is not read.
 - **`until=` is checked at session start,** not after a `git merge` in the middle of a session.
+- **`until=merged:` misses a squash merge,** and a fast-forward merge whose branch was then deleted: neither leaves a trace of the branch in main. Delete the line by hand, or use `until=gone:` or `until=date:`. In a clone that first sees the rule after the branch was merged on the same day the rule was kept, the merge can't be told from a new branch, so the rule stays.
+- **Contradictions are found by shape only:** two package managers, the same id twice, the same words twice. Two lines that disagree in meaning ("return `Result`" and "throw on a bad input") are not seen.
 - **Shell commands are split roughly as the shell does** (parts at `;`, `&&`, `|`, quotes, redirects, heredocs, `sh -c`), not run. A path the shell builds (`$DIR/x`, `../gen` after a `cd`), a file list from `xargs`, or `find -delete` is not seen as a write. PowerShell's own cmdlets (`Remove-Item`, `Set-Content`) don't count as breaks of an edit rule.
 - **Watches from hand-written lines are read only in clear forms**: a backticked path that exists (or a glob) after "never edit", "don't touch", "leave … alone" and the like, or a backticked command with arguments (or a known tool) after "never run" or "don't use". Anything else is followed by Claude but not counted. A hand-written rule's break count goes with its text, so rewording the line starts it again.
 - **Hooks need bash.** On Windows that is Git Bash, which Claude Code needs anyway.

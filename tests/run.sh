@@ -174,6 +174,20 @@ cue weak "The CI is slow. Don't push on Fridays."
 cue weak "Fix the bug. Don't edit gen/, it must stay generated"
 cue weak "Let's return Result<T, ParseError> from the parser functions instead of throwing. Don't change any code yet."
 cue strong "Fix it and don't ever edit gen/ again"
+# A question decides nothing yet: weak at most.
+cue weak "I never understood why we use yarn"
+cue weak "should we stop using moment.js?"
+cue weak "Do we use pnpm here?"
+cue weak "From now on, use pnpm, ok?"
+cue strong "Why does the build fail? From now on, run the tests with TZ=UTC"
+cue strong "I see why. We use pnpm now"
+# More weak cues.
+cue weak "Agreed, the parser stays as it is"
+cue weak "fyi the staging database is read-only"
+cue weak "Heads up: deploys are frozen"
+cue weak "From here, new code is TypeScript"
+cue weak "Only now the API returns JSON"
+cue weak "The changelog goes in docs/CHANGES.md"
 
 echo "Hooks (lib/hooks.sh)"
 proj=$(mktemp -d 2>/dev/null || mktemp -d -t nsit)
@@ -434,6 +448,32 @@ check_has "audit: in a project with no state yet" '`make test`, but there is no 
 case $out in *"No such file"*) bad "audit: no error when the state folder is new" "$out" ;; *) ok ;; esac
 check_eq "audit: counted in a project with no state yet" "1" "$(grep -c '^audit ' "$p3/.claude/nsit/state/events" 2>/dev/null)"
 check_eq "audit: a new state folder stays out of git" "" "$(git -C "$p3" status --porcelain --untracked-files=all)"
+rm -rf "$p3"
+# Stale: when unsure, don't flag. Several targets on a line, pattern rules, make -C, workspaces.
+p3=$(mktemp -d 2>/dev/null || mktemp -d -t nsit3)
+git -C "$p3" init -q && git -C "$p3" config core.autocrlf false
+mkdir -p "$p3/packages/api" "$p3/tools"
+printf '.PHONY: test lint\ntest lint:\n\techo ok\nbuild-%%:\n\techo $*\nVERSION := 1:2\n' > "$p3/Makefile"
+printf 'test:\n\techo ok\n' > "$p3/packages/Makefile"
+printf 'include common.mk\n' > "$p3/tools/Makefile"
+printf '{ "scripts": { "test": "jest" } }\n' > "$p3/package.json"
+printf '{ "scripts": { "build": "tsc" } }\n' > "$p3/packages/api/package.json"
+cat > "$p3/CLAUDE.md" <<'EOF'
+- Lint: `make lint`. Build one service: `make build-api`. Package tests: `make -C packages test`.
+- `make -j4 test`, `make -C tools anything`, `make -C nowhere x`, `make -f other.mk x`.
+- Build the API: `npm run build -w packages/api`, or `npm run build --workspace=packages/api`, or `npm run build -w @shop/api`, or `pnpm run build --filter api`.
+- Stale ones: `make release`, `make -j 4 docs`, `make -C packages deploy`, `npm run nope -w packages/api`, `npm run build`.
+EOF
+git -C "$p3" add -A && git -C "$p3" -c user.name=x -c user.email=x@example.com commit -qm init
+out=$(printf '{"session_id":"s-3","source":"startup"}' | env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$p3" "$BASH" "$sol/bin/nsit" hook SessionStart 2>&1)
+for s in 'make lint' 'make build-api' 'make -C packages test' 'make -j4 test' 'make -C tools' 'make -C nowhere' 'make -f other' 'build -w packages' 'build --workspace' '@shop/api' '--filter'; do
+  case $out in *"$s"*) bad "stale: not \`$s\`" "$out" ;; *) ok ;; esac
+done
+check_has "stale: a target that isn't there" 'the Makefile has no release target' "$out"
+check_has "stale: make -j 4 reads the target" 'the Makefile has no docs target' "$out"
+check_has "stale: make -C reads that folder's Makefile" 'the Makefile has no deploy target' "$out"
+check_has "stale: a workspace's own package.json" 'but packages/api/package.json has no \"nope\" script' "$out"
+check_has "stale: the root package.json" '`npm run build`, but package.json has no \"build\" script' "$out"
 rm -rf "$p3"
 
 # S6: break, break, block. strikes_of ID: the count kept for a rule ("" for none).
@@ -866,6 +906,10 @@ printf '# Shop\n\n- Install with `pnpm install`; never `yarn install`.\n' > "$p2
 rm -f "$p2/gen/CLAUDE.md"
 out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string y | h2 PostToolUse --big)
 check_eq "conflict: none after the fix" "" "$out"
+printf -- '<!-- nsit:begin -->\n- Never edit `gen/` by hand. Why: a. (Sam Tester, 2026-12-07) <!-- nsit id=gen-a -->\n- never edit gen/ by hand! Why: b. (Sam Tester, 2026-12-08) <!-- nsit id=gen-b -->\n<!-- nsit:end -->\n' > "$p2/CLAUDE.md"
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string y | h2 PostToolUse --big)
+check_has "conflict: the same rule, with other backticks and punctuation" "the same rule twice: CLAUDE.md:2 and CLAUDE.md:3" "$out"
+printf '# Shop\n\n- Install with `pnpm install`; never `yarn install`.\n' > "$p2/CLAUDE.md"
 
 # S2: until=merged:<branch>.
 cat > "$p2/CLAUDE.md" <<'EOF'
@@ -884,6 +928,64 @@ git -C "$p2" merge -q redesign 2>/dev/null
 out=$(printf '{"session_id":"s-2"}' | h2 SessionStart)
 check_has "merged: ended after the merge" "the redesign branch is merged" "$out"
 case $(cat "$st2/watch" 2>/dev/null) in *freeze*) bad "merged: no longer guarded" ;; *) ok ;; esac
+
+# until=merged, round 2: a new branch, a deleted one, a rule Claude just kept. mrepo: a project on
+# main with the rule committed. m5 WANT NAME: a session start, then is the rule ended or kept?
+mrepo() {
+  p5=$(mktemp -d 2>/dev/null || mktemp -d -t nsit5)
+  git -C "$p5" init -q && git -C "$p5" symbolic-ref HEAD refs/heads/main
+  git -C "$p5" config user.name "Sam Tester" && git -C "$p5" config user.email sam@example.com && git -C "$p5" config core.autocrlf false
+  [ -n "${1:-}" ] && git -C "$p5" config core.logAllRefUpdates false
+  mkdir -p "$p5/src" && printf 'x\n' > "$p5/src/a.ts"
+  printf -- '- Leave `src/` alone until the redesign branch is merged. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=freeze until=merged:redesign -->\n' > "$p5/CLAUDE.md"
+  git -C "$p5" add -A && git -C "$p5" commit -qm init
+}
+h5() { env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$p5" "$BASH" "$sol/bin/nsit" hook "$@"; }
+m5() { case $(printf '{"session_id":"m-1"}' | h5 SessionStart) in *"redesign branch is merged"*) got=ended ;; *) got=kept ;; esac; check_eq "merged: $2" "$1" "$got"; }
+work5() { git -C "$p5" checkout -q ${2:+-b} redesign && printf '%s\n' "$1" > "$p5/src/$1.ts" && git -C "$p5" add -A && git -C "$p5" commit -qm "$1" && git -C "$p5" checkout -q main; }
+kept5() { json_escape "$p5/CLAUDE.md"; printf '{"session_id":"m-1","tool_name":"Edit","tool_input":{"file_path":"%s","old_string":"x","new_string":"y"}}' "$REPLY" | h5 PostToolUse --big >/dev/null; }
+mrepo
+git -C "$p5" branch redesign
+m5 kept "a new branch with no commits of its own"
+m5 kept "a new branch, at the next session too"
+work5 b
+m5 kept "the new branch, worked on"
+git -C "$p5" merge -q --ff-only redesign
+m5 ended "the new branch, worked on and fast-forwarded"
+rm -rf "$p5"; mrepo
+work5 b new
+git -C "$p5" merge -q --ff-only redesign
+m5 ended "first seen after a fast-forward merge"
+rm -rf "$p5"; mrepo
+work5 b new
+m5 kept "a branch with work, before the merge"
+git -C "$p5" merge -q --no-ff -m "Merge pull request #12 from sam/redesign" redesign && git -C "$p5" branch -qD redesign
+m5 ended "merged on GitHub, then the branch deleted"
+rm -rf "$p5"; mrepo
+work5 b new
+git -C "$p5" merge -q --no-ff -m "Merge branch 'redesign'" redesign && git -C "$p5" branch -qD redesign
+m5 ended "merged, then deleted, before any session"
+rm -rf "$p5"; mrepo
+work5 b new
+git -C "$p5" branch -qD redesign
+m5 kept "a branch deleted with no merge"
+rm -rf "$p5"; mrepo
+work5 b new
+GIT_COMMITTER_DATE="2020-01-01T12:00:00" git -C "$p5" merge -q --no-ff -m "Merge branch 'redesign'" redesign && git -C "$p5" branch -qD redesign
+m5 kept "a merge of the same name, older than the rule"
+# Claude keeps the rule before the branch exists; no reflog, so the times decide.
+rm -rf "$p5"; mrepo noreflog
+kept5
+check_has "merged: Claude's keeping is noted" "freeze	@" "$(cat "$p5/.claude/nsit/state/merged" 2>/dev/null)"
+git -C "$p5" branch redesign
+m5 kept "kept, then a new branch (no reflog)"
+rm -rf "$p5"; mrepo noreflog
+kept5
+git -C "$p5" checkout -qb redesign && printf 'b\n' > "$p5/src/b.ts" && git -C "$p5" add -A
+GIT_COMMITTER_DATE="$(($(date +%s) + 3600)) +0000" git -C "$p5" commit -qm b && git -C "$p5" checkout -q main
+git -C "$p5" merge -q --ff-only redesign
+m5 ended "kept, then worked on and merged before the next session (no reflog)"
+rm -rf "$p5"
 
 # A secret already kept is reported at session start.
 printf -- '- Deploy token: %s\n' "$gh_tok" > "$p2/CLAUDE.local.md"
@@ -922,6 +1024,14 @@ hw none "- Don't edit \`src/old/\` by hand."
 hw none '- Run the tests with `make test`.'
 hw none '- Never commit `.env`.'
 hw none '- Never edit `CLAUDE.md` sections marked nsit.'
+# A command forbidden in one place only is followed, not watched everywhere.
+mkdir -p "$p3/packages/legacy"
+hw none "- Don't run \`npm install\` in \`packages/legacy\`."
+hw none "- Don't run \`npm install\` in packages/legacy."
+hw none "- Never run \`npm install\` inside legacy: it has its own lockfile."
+hw none "- In \`packages/legacy\`, never run \`npm install\`."
+hw "bash:npm install" "- Don't run \`npm install\` in production."
+hw "bash:make deploy" "- Don't run \`make deploy\` from a laptop."
 hw none "- Don't run \`\$DEPLOY_CMD\` by hand."
 cat > "$p3/CLAUDE.md" <<'EOF'
 # Shop

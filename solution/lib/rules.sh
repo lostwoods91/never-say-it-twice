@@ -15,6 +15,7 @@
 #   files   instruction files seen      watch   id<TAB>file<TAB>line<TAB>watch key
 #   words   id<TAB>file<TAB>line<TAB>words      ended   ids of rules whose until= has passed
 #   strikes id<TAB>count                <sid>.fail  command head<TAB>hash of the failed form
+#   merged  id<TAB>where the branch stood when the rule was kept (merged_rec)
 #   <sid>.shown  ids of folder rules shown  <sid>.loaded  folder instruction files loaded
 
 NSIT_FILES=""
@@ -90,9 +91,92 @@ rules_files() {
   return 0
 }
 
-# until_ended UNTIL: succeed if the rule has ended; REPLY says why.
+# merged_rec ID [VALUE]: read (into REPLY; fails if none) or set what state/merged knows about the
+# until=merged rule ID:
+#   <sha>     the branch tip was already in HEAD when the rule was kept (a new branch with no
+#             commits of its own): the rule ends only once the branch has moved and is merged
+#   -         the branch tip was not in HEAD: the rule ends once it is
+#   @<epoch>  when Claude kept the rule; the branch didn't exist yet
+merged_rec() {
+  local f=$NSIT_STATE/merged l out=""
+  REPLY=""
+  if [ $# -eq 1 ]; then
+    [ -f "$f" ] || return 1
+    while IFS= read -r l; do
+      case $l in "$1$NSIT_TAB"*) REPLY=${l#*"$NSIT_TAB"}; return 0 ;; esac
+    done < "$f"
+    return 1
+  fi
+  state_dir || return 0
+  if [ -f "$f" ]; then
+    while IFS= read -r l; do
+      [ -n "$l" ] || continue
+      case $l in "$1$NSIT_TAB"*) continue ;; esac
+      out="$out$l$NSIT_NL"
+    done < "$f"
+  fi
+  printf '%s%s\t%s\n' "$out" "$1" "$2" > "$f"
+}
+
+# merged_tip BRANCH: REPLY = the commit at the tip of the branch, local or origin's. Fails if gone.
+merged_tip() {
+  REPLY=$(git -C "$NSIT_PROJECT" rev-parse -q --verify "refs/heads/$1^{commit}" 2>/dev/null) ||
+    REPLY=$(git -C "$NSIT_PROJECT" rev-parse -q --verify "refs/remotes/origin/$1^{commit}" 2>/dev/null) ||
+    REPLY=""
+  [ -n "$REPLY" ]
+}
+
+# merged_kept ID BRANCH (after Claude wrote the rule): note where the branch stands now.
+merged_kept() {
+  local tip
+  merged_rec "$1" && return 0
+  if merged_tip "$2"; then
+    tip=$REPLY
+    if git -C "$NSIT_PROJECT" merge-base --is-ancestor "$tip" HEAD 2>/dev/null; then
+      merged_rec "$1" "$tip"
+    else
+      merged_rec "$1" -
+    fi
+  else
+    merged_rec "$1" "@$(date +%s)"
+  fi
+}
+
+# merged_fresh BRANCH TIP KEPT DAY: the tip is in HEAD, and nothing says whether it got there
+# before the rule was kept or after. Succeed if it was before: a branch made from HEAD that has
+# no commits of its own yet (its reflog holds only its creation), or a tip older than the rule
+# (KEPT, an epoch, else DAY, the date on the line).
+merged_fresh() {
+  local b=$1 log ct d
+  log=$(git -C "$NSIT_PROJECT" reflog show -n 2 --format=%gs "refs/heads/$b" -- 2>/dev/null)
+  case $log in
+    *"$NSIT_NL"*) return 1 ;;   # commits, a pull, a reset: the branch had work of its own
+    "branch: Created from "*)
+      case ${log#branch: Created from } in */"$b"|"$b") ;; *) return 0 ;; esac ;;
+  esac
+  read -r ct d <<< "$(git -C "$NSIT_PROJECT" log -1 --format='%ct %cd' --date=short "$2" 2>/dev/null)"
+  if [ -n "$3" ]; then [ "${ct:-0}" -le "$3" ]
+  elif [ -n "$4" ]; then ! [[ ${d:-0} > $4 ]]
+  fi
+}
+
+# merged_found BRANCH DAY: the branch is gone. Is there a merge commit in HEAD, since DAY, that
+# names it? ("Merge branch 'x'", "Merge pull request #12 from me/x", "Merged in x".)
+merged_found() {
+  local b=$1 s out
+  out=$(git -C "$NSIT_PROJECT" log --merges -n 500 --format=%s ${2:+"--since=$2 00:00:00"} HEAD 2>/dev/null)
+  while IFS= read -r s; do
+    case $s in
+      "Merge branch '$b'"*|"Merge remote-tracking branch '"*"/$b'"*|*" from "*"/$b"|*" from "*"/$b "*|"Merged in $b "*|"Merged in $b") return 0 ;;
+    esac
+  done <<< "$out"
+  return 1
+}
+
+# until_ended UNTIL [ID] [DAY]: succeed if the rule has ended; REPLY says why. DAY is the date on
+# the kept line.
 until_ended() {
-  local kind=${1%%:*} arg=${1#*:} cur rc
+  local kind=${1%%:*} arg=${1#*:} id=${2:-} day=${3:-} cur tip rec="" kept=""
   REPLY=""
   case $kind in
     merged)
@@ -100,13 +184,26 @@ until_ended() {
       [ -n "$arg" ] && [ -e "$NSIT_PROJECT/.git" ] || return 1
       cur=$(git -C "$NSIT_PROJECT" symbolic-ref --short -q HEAD 2>/dev/null)
       [ "$cur" = "$arg" ] && return 1
-      git -C "$NSIT_PROJECT" merge-base --is-ancestor "refs/heads/$arg" HEAD 2>/dev/null
-      rc=$?
-      if [ $rc -gt 1 ]; then
-        git -C "$NSIT_PROJECT" merge-base --is-ancestor "refs/remotes/origin/$arg" HEAD 2>/dev/null
-        rc=$?
+      [ -n "$id" ] && merged_rec "$id" && rec=$REPLY
+      if ! merged_tip "$arg"; then
+        merged_found "$arg" "$day" || return 1   # deleted after its merge, or never made
+      else
+        tip=$REPLY
+        if ! git -C "$NSIT_PROJECT" merge-base --is-ancestor "$tip" HEAD 2>/dev/null; then
+          case $rec in ''|@*) [ -n "$id" ] && merged_rec "$id" - ;; esac
+          return 1
+        fi
+        case $rec in
+          -) ;;
+          @*|'')
+            kept=${rec#@}
+            if merged_fresh "$arg" "$tip" "$kept" "$day"; then
+              [ -n "$id" ] && merged_rec "$id" "$tip"
+              return 1
+            fi ;;
+          *) [ "$rec" = "$tip" ] && return 1 ;;   # still where it was when the rule was kept
+        esac
       fi
-      [ $rc -eq 0 ] || return 1
       REPLY="the $arg branch is merged" ;;
     gone)
       [ -n "$arg" ] && [ ! -e "$NSIT_PROJECT/$arg" ] || return 1
@@ -134,37 +231,89 @@ _scan_find() {
   return 1
 }
 
+# make_has MAKEFILE TARGET: does the Makefile have this target? Also succeeds when unsure: a pattern
+# rule that matches it (build-%), targets built from a variable, an included Makefile.
+make_has() {
+  local line ts w g
+  local -a ws
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case $line in
+      $'\t'*|'#'*|'') continue ;;
+      include[[:space:]]*|-include[[:space:]]*|sinclude[[:space:]]*) return 0 ;;
+      *:*) ;;
+      *) continue ;;
+    esac
+    ts=${line%%:*}
+    case ${line#*:} in =*) continue ;; esac   # VAR := x
+    case $ts in *=*) continue ;; *'$'*) return 0 ;; esac
+    [ "$ts" = .PHONY ] && ts=${line#*:}
+    set -f; read -r -a ws <<< "$ts"; set +f
+    for w in "${ws[@]}"; do
+      [ "$w" = "$2" ] && return 0
+      case $w in *%*)
+        g=${w//\%/*}
+        # shellcheck disable=SC2053
+        [[ $2 == $g ]] && return 0 ;;
+      esac
+    done
+  done < "$1"
+  return 1
+}
+
 # _scan_span SPAN: check one `backticked` span of line $n of file $f (in the folder $dir) for a
 # command or a path that the project no longer has. Uses rules_scan's variables.
 _scan_span() {
-  local s=$1 c t mk pj body re seg
-  re='^make([[:space:]]+([A-Za-z0-9_.-]+))?([[:space:]]|$)'
-  if [[ $s =~ $re ]]; then
-    t=${BASH_REMATCH[2]}
-    if ! _scan_find "$P/$dir/Makefile" "$P/$dir/makefile" "$P/$dir/GNUmakefile" "$P/Makefile" "$P/makefile" "$P/GNUmakefile"; then
+  local s=$1 c t mk pj body re seg w sub="" i=0
+  local -a ws
+  case $s in make|make[[:space:]]*)
+    # make [options] [VAR=x] [targets]. When unsure (-f, a directory with no Makefile), say nothing.
+    set -f; read -r -a ws <<< "$s"; set +f
+    t=""
+    while [ $((i += 1)) -lt ${#ws[@]} ]; do
+      w=${ws[i]}
+      case $w in
+        '&&'|'||'|';'|'|'|'>'*|'2>'*) break ;;
+        -C) i=$((i + 1)); sub=${ws[i]:-} ;;
+        -C?*) sub=${w#-C} ;;
+        --directory=*) sub=${w#*=} ;;
+        -f*|--file*|--makefile*) return 0 ;;
+        -I|-o|-W|--include-dir|--old-file|--what-if) i=$((i + 1)) ;;
+        -*|*=*|*[!A-Za-z0-9_.%/-]*) ;;
+        *[!0-9]*) [ -n "$t" ] || t=$w ;;   # the first target (not -j's number)
+      esac
+    done
+    sub=${sub%/}
+    if [ -n "$sub" ]; then
+      _scan_find "$P/$dir/$sub/Makefile" "$P/$dir/$sub/makefile" "$P/$dir/$sub/GNUmakefile" "$P/$sub/Makefile" "$P/$sub/makefile" "$P/$sub/GNUmakefile" || return 0
+    elif ! _scan_find "$P/$dir/Makefile" "$P/$dir/makefile" "$P/$dir/GNUmakefile" "$P/Makefile" "$P/makefile" "$P/GNUmakefile"; then
       _scan_add stale "$f:$n: \`$s\`, but there is no Makefile"
-    elif [ -n "$t" ]; then
-      mk=$REPLY
-      body=""
-      IFS= read -r -d '' body < "$mk"
-      re="(^|$NSIT_NL)$t[[:space:]]*:"
-      [[ $body =~ $re ]] || _scan_add stale "$f:$n: \`$s\`, but the Makefile has no $t target"
+      return 0
     fi
-    return 0
-  fi
+    [ -n "$t" ] || return 0
+    make_has "$REPLY" "$t" || _scan_add stale "$f:$n: \`$s\`, but the Makefile has no $t target"
+    return 0 ;;
+  esac
   re='^(npm|pnpm|yarn|bun)[[:space:]]+(run[[:space:]]+([A-Za-z0-9:_.-]+)|(test|start)([[:space:]]|$))'
   if [[ $s =~ $re ]]; then
     t=${BASH_REMATCH[3]}${BASH_REMATCH[4]}
-    if ! _scan_find "$P/$dir/package.json" "$P/package.json"; then
-      _scan_add stale "$f:$n: \`$s\`, but there is no package.json"
+    # Run in another package (-w, --workspace, --prefix, --filter, --cwd, -C): its package.json,
+    # if the span names one by path; else say nothing.
+    re='[[:space:]](-w|--workspace|--prefix|--filter|-F|--cwd|-C|--dir)([[:space:]]+|=)([^[:space:]]+)'
+    if [[ $s =~ $re ]]; then
+      sub=${BASH_REMATCH[3]}; sub=${sub%/}
+      _scan_find "$P/$dir/$sub/package.json" "$P/$sub/package.json" || return 0
     else
-      pj=$REPLY
-      body=""
-      IFS= read -r -d '' body < "$pj"
-      t=${t//./\\.}
-      re="\"$t\"[[:space:]]*:"
-      [[ $body =~ $re ]] || _scan_add stale "$f:$n: \`$s\`, but package.json has no \"${t//\\/}\" script"
+      case $s in *[[:space:]]-ws*|*--workspaces*|*--recursive*|*[[:space:]]-r[[:space:]]*|*[[:space:]]-r) return 0 ;; esac
+      _scan_find "$P/$dir/package.json" "$P/package.json" || { _scan_add stale "$f:$n: \`$s\`, but there is no package.json"; return 0; }
     fi
+    pj=$REPLY
+    body=""
+    IFS= read -r -d '' body < "$pj"
+    t=${t//./\\.}
+    re="\"$t\"[[:space:]]*:"
+    pj=${pj#"$P/"}; pj=${pj#/}
+    [[ $body =~ $re ]] || _scan_add stale "$f:$n: \`$s\`, but $pj has no \"${t//\\/}\" script"
     return 0
   fi
   # A path: has a slash, no spaces, no glob or shell characters, not a URL or an absolute path.
@@ -227,8 +376,11 @@ rules_scan() {
         *"nsit id="*)
           if rule_keys "$line"; then
             rule_text "$line"
+            # The rule before its Why, compared without backticks, punctuation or extra spaces.
             t=${REPLY%%[Ww]hy:*}
-            t=${t%"${t##*[![:space:].]}"}
+            t=${t//[[:punct:]]/ }; t=${t//$NSIT_TAB/ }
+            while [[ $t == *"  "* ]]; do t=${t//  / }; done
+            t=${t# }; t=${t% }
             # The same id, or the same rule, twice.
             case $ids in *"$NSIT_NL$K_ID$NSIT_NL"*) _scan_add conflicts "the id $K_ID is used twice ($f:$n)" ;; esac
             ids="$ids$K_ID$NSIT_NL"
@@ -248,7 +400,12 @@ rules_scan() {
               shopt -u nocasematch
               texts="$texts$t$NSIT_TAB$f:$n$NSIT_NL"
             fi
-            if [ "$mode" = audit ] && [ -n "$K_UNTIL" ] && until_ended "$K_UNTIL"; then
+            if [ "$mode" = write ] && [ "$f" = "$wf" ]; then
+              case $K_UNTIL in merged:?*) merged_kept "$K_ID" "${K_UNTIL#merged:}" ;; esac
+            fi
+            e="" span=${line%%<!--*}   # the date on the line: the last one before the keys
+            [[ $span =~ ([0-9]{4}-[0-9]{2}-[0-9]{2})[^0-9]*$ ]] && e=${BASH_REMATCH[1]}
+            if [ "$mode" = audit ] && [ -n "$K_UNTIL" ] && until_ended "$K_UNTIL" "$K_ID" "$e"; then
               ended="$ended$K_ID$NSIT_NL"
               e=$REPLY
               rule_text "$line"
@@ -379,6 +536,15 @@ hand_watch() {
   if [ "$c" = bash ]; then
     span=${span#"${span%%[![:space:]]*}"}; span=${span%"${span##*[![:space:]]}"}
     case $span in *[\$\`\<\>\|\;\&]*|'') return 1 ;; esac
+    # A command forbidden in one place only ("Don't run `npm install` in `packages/legacy`"):
+    # watching it everywhere would be wrong, so it is followed, not counted. The place: another
+    # backticked span in the clause, a path, or "in"/"under"… a folder the project has.
+    case "$pre $post" in *'`'*|*[A-Za-z0-9_.]/*) return 1 ;; esac
+    re='(^|[^A-Za-z])([Ii]n|[Ii]nside|[Uu]nder|[Ww]ithin|[Ff]rom)[[:space:]]+(the[[:space:]]+)?([A-Za-z0-9_.-]+)'
+    if [[ $post =~ $re ]] || [[ $pre =~ $re ]]; then
+      c=${BASH_REMATCH[4]}
+      [ -e "$NSIT_PROJECT/$c" ] || { [ -n "$dir" ] && [ -e "$NSIT_PROJECT/$dir/$c" ]; } && return 1
+    fi
     re="^($NSIT_TOOLS)([[:space:]]|$)"
     case $span in *[[:space:]]*) ;; *) [[ $span =~ $re ]] || return 1 ;; esac
     REPLY="bash:$span"
