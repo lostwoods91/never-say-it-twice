@@ -14,7 +14,7 @@
 # Until hand-in, two test aids remain: NSIT_DEBUG_LOG=<folder> keeps a copy of every payload,
 # and NSIT_SPIKE=1 answers the phase 0 spike's magic words instead (lib/spike.sh).
 
-NSIT_VERSION="0.2.0-phase1"
+NSIT_VERSION="0.3.0-phase2"
 
 # Bytes, not characters: the same regex and awk behaviour on every platform and locale.
 export LC_ALL=C
@@ -50,7 +50,7 @@ hook() {
     return $?
   fi
   case $event in
-    SessionStart|UserPromptSubmit|PostToolUse|Stop) "on_$event" ;;
+    SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|PostToolUseFailure|Stop) "on_$event" ;;
   esac
   return 0
 }

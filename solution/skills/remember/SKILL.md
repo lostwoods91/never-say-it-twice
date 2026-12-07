@@ -1,6 +1,6 @@
 ---
 name: remember
-description: Record a lasting project decision, convention, correction, lesson or "never do X" rule in the project's instruction files (the root CLAUDE.md, or a CLAUDE.md in the folder it is about), with why, who and date, so it still holds in later sessions. Use it in the same turn whenever the user states something that should outlive this session, even in passing, or asks you to remember something.
+description: Record a lasting project decision, convention, correction, lesson or "never do X" rule in the project's instruction files (the root CLAUDE.md, a CLAUDE.md in the folder it is about, or .nsit/tasks.md for one kind of task), with why, who and date, so it still holds in later sessions. Use it in the same turn whenever the user states something that should outlive this session, even in passing, or asks you to remember something.
 ---
 
 # Remember a decision
@@ -26,13 +26,14 @@ Skip:
 
 ## First, look for a line on the same topic
 
-Search every `CLAUDE.md` (any folder), `CLAUDE.local.md` and `.claude/rules/` with Grep. If a line already covers the topic, change that line in place: one topic, one line. Never leave two lines that disagree ("use yarn" and "use pnpm"). Delete a line that no longer holds.
+Search every `CLAUDE.md` (any folder), `CLAUDE.local.md`, `.nsit/tasks.md` and `.claude/rules/` with Grep. If a line already covers the topic, change that line in place: one topic, one line. Never leave two lines that disagree ("use yarn" and "use pnpm"). Delete a line that no longer holds.
 
 ## Where it goes
 
 | The rule is about | Write it in |
 |---|---|
 | One folder (`src/parser/`, `db/migrations/`) | A `CLAUDE.md` in that folder, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`. Create the file or the section if missing. Claude Code loads it when you read, write or edit a file in that folder. This holds for a folder that must not be changed too: its `CLAUDE.md` is an instruction file, not part of the frozen code. |
+| One kind of task, wherever it happens (release notes, deploys, a migration) | `.nsit/tasks.md`, with `words=` in the key comment: the words a request for that task would use (`words=release,changelog`). Claude Code doesn't load this file: the plugin shows the rule when a message uses one of its words, so it costs nothing in other tasks. Create the file if missing. |
 | A pattern across folders (`*.sql`, `**/*.test.ts`) | `.claude/rules/nsit-<topic>.md`, with `paths:` frontmatter. Claude Code asks the user to approve every write under `.claude/`; that is expected. If they don't approve, put the rule in the root `CLAUDE.md` and say so. |
 | The whole project | The root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`. If the section or the file is missing, create it at the end. |
 | An existing instruction that it changes | That line, wherever it is. |
@@ -45,6 +46,16 @@ A new `src/parser/CLAUDE.md`:
 
 - Parsers return `Result<T, ParseError>` and never throw. Why: the CLI printed unreadable stack traces. (Sam, 2026-12-03) <!-- nsit id=parser-result -->
 <!-- nsit:end -->
+```
+
+A new `.nsit/tasks.md`, for task rules:
+
+```markdown
+# Task rules (kept by never-say-it-twice)
+
+The never-say-it-twice plugin shows a rule here to Claude when a message uses one of its words.
+
+- Put release notes in `docs/RELEASE.md`, newest first. Why: one place for every release. (Sam, 2026-12-03) <!-- nsit id=release-notes words=release,changelog -->
 ```
 
 A new rules file, for a pattern across folders:
@@ -82,7 +93,8 @@ One line per rule:
 - **Who and date**: from the never-say-it-twice note at the start of the session (the git user and today's date). When you edit a kept line, update both.
 - **The key comment** goes at the end of the same line. `id` is a short slug, unique in the project. Add these keys when they apply:
   - `until=merged:<branch>`, `until=gone:<path>` or `until=date:<YYYY-MM-DD>`, for a rule that ends;
-  - `watch=edit:<glob>` for files that must not be edited, or `watch=bash:<command>` for a command that must not run. Saving the rule blocks nothing: the plugin warns the first two times the rule is broken, and blocks only from the third.
+  - `watch=edit:<glob>` for files that must not be edited, or `watch=bash:<command>` for a command that must not run (in quotes if it has spaces: `watch="bash:git push --force"`). The glob is relative to the project root. Saving the rule blocks nothing: the plugin warns the first two times the rule is broken, and blocks only from the third;
+  - `words=<word>,<word>`, only in `.nsit/tasks.md`: the words that name the task.
 
   The plugin's hooks read these keys. Claude Code may hide HTML comments when it loads the file, so the visible text must say everything, conditions included ("until the redesign branch is merged").
 
@@ -104,4 +116,10 @@ One line per rule:
 
 ```
 - Never edit an existing migration in `db/migrations/`; add a new one. Why: applied migrations must not change. (Sam, 2026-12-03) <!-- nsit id=migrations-append-only watch=edit:db/migrations/** -->
+```
+
+"Release notes go in docs/RELEASE.md", in `.nsit/tasks.md`:
+
+```
+- Put release notes in `docs/RELEASE.md`. Why: not stated. (Sam, 2026-12-03) <!-- nsit id=release-notes words=release,changelog -->
 ```

@@ -37,6 +37,7 @@ The plugin makes **no network calls and no model calls of its own**. Its hooks a
 When you say something that should still hold next time, even in passing ("let's return `Result` from the parsers instead of throwing, the CLI prints unreadable stack traces"), Claude writes it down in the same turn. It writes into the files Claude Code already loads:
 
 - a rule about one folder goes in a `CLAUDE.md` in that folder (`src/parser/CLAUDE.md`), which Claude Code loads only when Claude works on files there;
+- a rule for one kind of task (release notes, deploys) goes in `.nsit/tasks.md`, with the words that name the task. Claude Code doesn't load that file: the plugin shows the rule when your message uses one of its words;
 - a rule for a file pattern across folders (`*.sql`) goes in `.claude/rules/nsit-<topic>.md`. Claude Code asks you to approve every write under `.claude/`, so this one comes with a prompt;
 - anything else goes in a short section of the root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`;
 - a change to an existing instruction ("we moved to pnpm") edits that line in place, so there are never two lines that disagree.
@@ -58,16 +59,57 @@ Four small pieces get Claude to do it:
 
 After each write to an instruction file, the plugin checks the format of the kept lines and tells Claude what is missing.
 
-The plugin's per-session flags live in `.claude/nsit/state/`, which git ignores. They hold flags and counts, never your prompts.
-
 ## What it writes, and where
 
-*Coming in phase 2.* Everything it keeps stays inside your project, in files you can read and review in `git diff`.
+Everything stays inside your project, in files you can read and review in `git diff`. Claude writes the kept rules with Edit, so you see each change like any other edit.
+
+| What | Where | Who reads it | In git |
+|---|---|---|---|
+| Project-wide decisions, commands, lessons from failures | Root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->`, or an existing line changed in place | Claude Code, at every session start | Yes |
+| Rules about one folder | `<folder>/CLAUDE.md`, e.g. `src/parser/CLAUDE.md` | Claude Code, when Claude reads, writes or edits a file in that folder | Yes |
+| Rules for one kind of task | `.nsit/tasks.md`, each with `words=` | The plugin, when your message uses one of the words | Yes |
+| Rules for a file pattern across folders | `.claude/rules/nsit-<topic>.md`, with `paths:` | Claude Code, when a matching file is touched | Yes |
+| The plugin's own notes | `.claude/nsit/state/` | The plugin's hooks | No: the folder ignores itself |
+
+The plugin's notes are small: session flags, rule ids and paths, strike counts, and the first words of a failed command (`npm test`). They never hold your prompts, command output, file contents or rule text.
+
+Some rules carry keys in their comment, which the hooks act on:
+
+- `until=merged:<branch>`, `until=gone:<path>`, `until=date:<YYYY-MM-DD>`: the rule ends. At session start the plugin checks the condition. Once it is met, the rule's guard stops, and Claude is told to delete the line.
+- `watch=edit:<glob>` or `watch="bash:<command>"`: the plugin counts the times the rule is broken (see below).
+- `words=<word>,<word>`: a task rule, shown when your message uses one of the words.
+
+At each session start, the plugin also reads every instruction file and tells Claude about:
+- **ended rules**;
+- **stale lines**, such as `make test` with no Makefile, `npm run lint` with no such script, or a backticked path that no longer exists;
+- **a secret already kept**;
+- **two lines that disagree**, such as `yarn install` and `pnpm install`, or **say the same thing twice**.
+
+After a write to an instruction file, it checks the new lines in the same way.
+
+When a command fails and a different form of it then works (`npm test`, then `TZ=UTC npm test`), the plugin suggests keeping the lesson. Running the identical command again doesn't count, so a flaky failure teaches nothing.
+
+## Warn or block
+
+Wrong blocks are worse than missed ones, so only two things block today:
+
+| Blocked | Why |
+|---|---|
+| A secret written into an instruction file: a token, a private key, a URL with a password, a secret-looking `KEY=value`, or a value from your `.env` | A kept secret is shared with everyone who clones the project. Placeholders such as `$TOKEN` or `<your key>` pass. |
+| A `watch=` rule broken for the third time | The first two breaks only warn Claude, with the rule's text. From the third, the plugin denies the edit or the command. |
+
+A blocked rule is still yours to override: say so in your own message, naming the target ("fix gen/api.ts anyway"), and the plugin lets it through for that turn. Creating a new file is never a break: "never edit an existing migration" still lets Claude add a new one. Instruction files are never blocked either.
+
+Everything else is a note to Claude, and the action goes ahead:
+- a secret in your message: Claude is told not to keep it, only the name of the variable that holds it;
+- a stale line, an ended rule, a conflict or a duplicate;
+- a kept line without its why, who or date.
 
 ## Development
 
-- `bash tests/run.sh` runs the tests that need no Claude: the JSON readers on every awk found, and the hook dispatcher. GitHub Actions runs them on Linux, macOS (with its own bash 3.2 and awk) and Windows (Git Bash) on every push to main.
+- `bash tests/run.sh` runs the tests that need no Claude: the JSON readers on every awk found, the hook dispatcher, and every hook on fixture payloads in throwaway git projects. GitHub Actions runs them on Linux, macOS (with its own bash 3.2 and awk) and Windows (Git Bash) on every push to main.
 - `bash tests/time-hooks.sh [project]` times the hooks on this machine. Given a project folder, it also times `git ls-files` there.
 - `bash tests/capture/run-capture.sh` measures capture with a real, signed-in Claude in throwaway projects: how often a decision is kept, where, and in the right format; how often the nudge and the backstop fire when there is nothing to keep; and whether a second session follows the first one's decision. It runs about 35 short sessions on your usage (`RUNS`, `ONLY` and `JOBS` make it smaller or faster).
+- `bash tests/e2e/run-scenarios.sh` plays the six scenarios and a secret, across sessions, with a real, signed-in Claude in throwaway projects. Each scenario ends with a yes or NO per check. It runs about 15 short sessions on your usage.
 - `bash tests/spike/run-spike.sh` checks the hook plumbing with a real, signed-in Claude in a throwaway project. It runs two short sessions on your usage.
 - `NSIT_DEBUG_LOG=<folder>` makes the hooks save every raw payload into that folder. Payloads can hold anything Claude saw, so use it only in throwaway projects and delete the folder afterwards.

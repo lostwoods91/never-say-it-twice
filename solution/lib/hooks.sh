@@ -1,15 +1,25 @@
 # hooks.sh: what each hook does. Sourced by bin/nsit after json.sh; on_<Event> runs for <Event>.
 # Works on bash 3.2 (macOS) and later.
 #
-# Phase 1, capture:
-#   SessionStart      primes Claude: who (the git user), today, where kept rules go, the format.
-#   UserPromptSubmit  nudges when the prompt sounds like a lasting decision (a "cue").
-#   PostToolUse       notes writes to instruction files, and checks the format of kept lines.
-#   Stop              once per turn: a strong cue, and no instruction file written? Ask Claude to
-#                     record it now, or to finish without comment.
+#   SessionStart        primes Claude: who (the git user), today, where kept rules go, the format;
+#                       audits the instruction files: ended rules, stale lines, secrets, conflicts.
+#   UserPromptSubmit    nudges when the prompt sounds like a lasting decision (a "cue"); warns
+#                       when it holds a secret; shows the task rules its words match; notes a
+#                       "go ahead anyway" for a watched rule.
+#   PreToolUse          denies a secret written into an instruction file; counts breaks of watch=
+#                       rules: warns twice, then denies.
+#   PostToolUse         after a write to an instruction file: the format of kept lines, conflicts
+#                       and duplicates, and the indexes. After a command that worked: a different
+#                       form of one that failed? Nudge to keep the lesson.
+#   PostToolUseFailure  notes the head of a failed command (never its output).
+#   Stop                once per turn: a strong cue, and no instruction file written? Ask Claude to
+#                       record it now, or to finish without comment.
+# The rule checks are in lib/rules.sh and the secret checks in lib/secrets.sh, sourced only when
+# a hook needs them.
 #
 # State lives in the project, in .claude/nsit/state/, which ignores itself in git. It holds only
-# cue levels, flags and event names with session ids: never prompt text, output or file content.
+# cue levels, flags, ids, paths, keys, counters, command heads and event names: never prompt text,
+# output or rule text.
 
 NSIT_PROJECT="" NSIT_STATE="" NSIT_SID="" NSIT_CUE="" NSIT_CUE_WORDS=""
 
@@ -70,11 +80,35 @@ is_instruction() {
   shopt -s nocasematch
   case /$1 in
     */.claude/nsit/state/*) ;;
-    */CLAUDE.md|*/CLAUDE.local.md|*/AGENTS.md|*/.claude/rules/*.md|*/.claude/nsit/*.md) r=0 ;;
+    */CLAUDE.md|*/CLAUDE.local.md|*/AGENTS.md|*/.claude/rules/*.md|*/.claude/nsit/*.md|*/.nsit/tasks.md) r=0 ;;
   esac
   shopt -u nocasematch
   return $r
 }
+
+# nsit_rel PATH: REPLY = PATH relative to the project (forward slashes). Fails if it is outside.
+nsit_rel() {
+  local f=${1//\\//} rc=1
+  REPLY=""
+  shopt -s nocasematch
+  if [[ $f == "$NSIT_PROJECT"/* ]]; then REPLY=${f:${#NSIT_PROJECT}+1}; rc=0; fi
+  shopt -u nocasematch
+  return $rc
+}
+
+# nsit_lib NAME: source lib/NAME.sh once, when a hook needs it.
+nsit_lib() {
+  case " ${NSIT_LIBS:-} " in *" $1 "*) return 0 ;; esac
+  . "$NSIT_ROOT/lib/$1.sh" 2>/dev/null || return 1
+  NSIT_LIBS="${NSIT_LIBS:-} $1"
+}
+
+# say TEXT: add TEXT to the message this hook gives Claude (printed once, by say_out EVENT).
+NSIT_SAY=""
+say() { [ -n "$1" ] && NSIT_SAY="${NSIT_SAY:+$NSIT_SAY
+
+}$1"; return 0; }
+say_out() { [ -n "$NSIT_SAY" ] && json_context "$1" "$NSIT_SAY"; return 0; }
 
 # check_format FILE: are the kept lines (those with an nsit key comment) in the format?
 # Returns 0 if they are; otherwise 1, with the message for Claude in REPLY.
@@ -109,7 +143,7 @@ Fix them with Edit."
 # cleanup_state: drop flags of old sessions, keep the event counts short. Session start only.
 cleanup_state() {
   [ -d "$NSIT_STATE" ] || return 0
-  find "$NSIT_STATE" -name '*.turn' -mtime +1 -exec rm -f {} + 2>/dev/null
+  find "$NSIT_STATE" \( -name '*.turn' -o -name '*.fail' \) -mtime +1 -exec rm -f {} + 2>/dev/null
   local f=$NSIT_STATE/events n
   [ -f "$f" ] || return 0
   n=$(wc -l < "$f" 2>/dev/null)
@@ -120,51 +154,164 @@ cleanup_state() {
 on_SessionStart() {
   local who day
   nsit_project
+  nsit_sid
   who=$(git -C "$NSIT_PROJECT" config user.name 2>/dev/null)
   [ -n "$who" ] || who=${USER:-${USERNAME:-}}
   [ -n "$who" ] || who="the user"
   day=$(date +%Y-%m-%d)
   cleanup_state
-  json_context SessionStart "never-say-it-twice is on in this project: what the team decides is kept in the project's instruction files, so nobody has to say it twice.
+  say "never-say-it-twice is on in this project: what the team decides is kept in the project's instruction files, so nobody has to say it twice.
 
 When the user says something that should still hold in a later session, record it in this same turn, before you finish, even if it was said in passing: a decision or convention, a correction to an existing instruction, a lesson from a failure, something that must never happen, or a rule that lasts until some event. Use the never-say-it-twice:remember skill. Don't record the task itself, what the instructions already say, or any secret (token, password, key, a URL with a password).
 
 Line format: - Rule. Why: reason. ($who, $day) <!-- nsit id=short-slug -->
 Who: $who (the git user). Today: $day.
-Where: a rule about one folder goes in a CLAUDE.md in that folder (src/parser/CLAUDE.md); a rule for a file pattern across folders goes in .claude/rules/nsit-<topic>.md with paths: frontmatter (the user must approve writes under .claude/); anything else goes in the root CLAUDE.md. Put kept lines between <!-- nsit:begin --> and <!-- nsit:end -->. If it changes an existing instruction, edit that line in place instead of adding one.
+Where: a rule about one folder goes in a CLAUDE.md in that folder (src/parser/CLAUDE.md); a rule for one kind of task (release notes, deploys) goes in .nsit/tasks.md with words=<words that name the task>; a rule for a file pattern across folders goes in .claude/rules/nsit-<topic>.md with paths: frontmatter (the user must approve writes under .claude/); anything else goes in the root CLAUDE.md. Put kept lines between <!-- nsit:begin --> and <!-- nsit:end -->. If it changes an existing instruction, edit that line in place instead of adding one.
 After recording, tell the user in one short line what you kept and where. When nothing needs keeping, say nothing about it."
+  # The audit: ended rules, stale lines, secrets, conflicts. Also rebuilds the indexes.
+  if nsit_lib rules; then
+    NSIT_TODAY=$day
+    rules_files
+    rules_scan audit
+    say "$REPLY"
+  fi
+  say_out SessionStart
 }
 
 on_UserPromptSubmit() {
   json_str prompt || return 0
-  case $REPLY in /*) return 0 ;; esac   # a slash command
-  cue_check "$REPLY"
+  local prompt=$REPLY passes="" turn
   nsit_project
   nsit_sid
-  local turn=$NSIT_STATE/$NSIT_SID.turn
-  if [ "$NSIT_CUE" = none ]; then
-    [ -f "$turn" ] && printf 'none\n' > "$turn"
-    return 0
+  turn=$NSIT_STATE/$NSIT_SID.turn
+  # A secret in the message: never keep it. Checked for slash commands too.
+  if nsit_lib secrets && secret_find "$prompt"; then
+    state_dir && event secret-prompt
+    say "never-say-it-twice: this message holds what looks like a secret ($REPLY). Don't write it into any file. If the user asks you to remember it, keep only the name of the environment variable that holds it (for example \`\$STAGING_TOKEN\`), and tell them to keep the value in a .env file that git ignores."
   fi
-  state_dir || return 0
-  printf '%s\n' "$NSIT_CUE" > "$turn"
-  event "cue-$NSIT_CUE"
-  json_context UserPromptSubmit "never-say-it-twice: this message may state something that should still hold in later sessions (it says \"$NSIT_CUE_WORDS\"). If it does, record it in this turn with the never-say-it-twice:remember skill. If it is only a task, ignore this note and don't mention it."
+  case $prompt in /*) say_out UserPromptSubmit; return 0 ;; esac   # a slash command
+  cue_check "$prompt"
+  if [ -f "$NSIT_STATE/watch" ] || [ -f "$NSIT_STATE/words" ]; then
+    if nsit_lib rules; then
+      passes=$(watch_passes "$prompt")
+      task_rules "$prompt" && say "$REPLY"
+    fi
+  fi
+  if [ "$NSIT_CUE" = none ] && [ -z "$passes" ]; then
+    [ -f "$turn" ] && printf 'none\n' > "$turn"
+  elif state_dir; then
+    printf '%s\n%s' "$NSIT_CUE" "${passes:+$passes$NSIT_NL}" > "$turn"
+    [ "$NSIT_CUE" = none ] || event "cue-$NSIT_CUE"
+  fi
+  [ "$NSIT_CUE" = none ] || say "never-say-it-twice: this message may state something that should still hold in later sessions (it says \"$NSIT_CUE_WORDS\"). If it does, record it in this turn with the never-say-it-twice:remember skill. If it is only a task, ignore this note and don't mention it."
+  say_out UserPromptSubmit
+}
+
+# tool_file: REPLY = the file an Edit/Write/MultiEdit/NotebookEdit call works on, slashes forward.
+tool_file() {
+  json_str file_path || json_str notebook_path || return 1
+  REPLY=${REPLY//\\//}
+}
+
+# json_all KEY...: REPLY = the decoded values of every string field with one of these names.
+json_all() {
+  local k s v out="" re
+  for k in "$@"; do
+    s=$NSIT_JSON
+    re="\"$k\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\""
+    while [[ $s =~ $re ]]; do
+      REPLY=${BASH_REMATCH[1]}
+      s=${s#*"${BASH_REMATCH[0]}"}
+      json_unescape
+      out="$out$REPLY$NSIT_NL"
+    done
+  done
+  REPLY=$out
+}
+
+on_PreToolUse() {
+  json_str tool_name
+  local tool=$REPLY f rel text kind
+  nsit_project
+  case $tool in
+    Edit|Write|MultiEdit|NotebookEdit)
+      tool_file || return 0
+      f=$REPLY
+      if is_instruction "$f"; then
+        # The secret write gate: what the call would add, never what it removes.
+        json_all content new_string new_source
+        text=$REPLY
+        [ -n "$text" ] || return 0
+        nsit_lib secrets || return 0
+        if secret_find "$text" || secret_env_find "$text" "$NSIT_PROJECT"; then
+          kind=$REPLY
+          nsit_sid
+          state_dir && event secret-denied
+          nsit_rel "$f" || REPLY=$f
+          json_escape "never-say-it-twice: blocked. This would keep a secret in $REPLY ($kind). Instruction files are kept and shared, so a secret never goes in them. Rewrite the line without the value: keep only where it lives, such as the name of the environment variable (\`\$STAGING_TOKEN\`) or \"in .env\". Tell the user to keep the value in a .env file that git ignores."
+          printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$REPLY"
+        fi
+        return 0
+      fi
+      [ -f "$NSIT_STATE/watch" ] || return 0
+      # watch=edit is about changing files that exist: creating a new one is fine.
+      [ -e "$f" ] || return 0
+      nsit_rel "$f" || return 0
+      rel=$REPLY
+      nsit_sid
+      nsit_lib rules && watch_check edit "$rel" ;;
+    Bash|PowerShell)
+      [ -f "$NSIT_STATE/watch" ] || return 0
+      json_str command || return 0
+      text=$REPLY
+      nsit_sid
+      nsit_lib rules && watch_check bash "$text" ;;
+  esac
+  return 0
 }
 
 on_PostToolUse() {
   json_str tool_name
-  case $REPLY in Edit|Write|MultiEdit|NotebookEdit) ;; *) return 0 ;; esac
-  json_str file_path || return 0
-  local f=${REPLY//\\//}
+  case $REPLY in
+    Bash|PowerShell)
+      nsit_project
+      nsit_sid
+      [ -f "$NSIT_STATE/$NSIT_SID.fail" ] || return 0
+      json_str command || return 0
+      nsit_lib rules && fail_pair "$REPLY"
+      return 0 ;;
+    Edit|Write|MultiEdit|NotebookEdit) ;;
+    *) return 0 ;;
+  esac
+  tool_file || return 0
+  local f=$REPLY rel
   is_instruction "$f" || return 0
   nsit_project
   nsit_sid
   local turn=$NSIT_STATE/$NSIT_SID.turn
   [ -f "$turn" ] && printf 'wrote\n' >> "$turn"
   state_dir && event wrote
-  check_format "$f" && return 0
-  json_context PostToolUse "$REPLY"
+  check_format "$f" || say "$REPLY"
+  # Rebuild the indexes, and warn about conflicts and duplicates that involve this file.
+  if nsit_lib rules && nsit_rel "$f"; then
+    rel=$REPLY
+    rules_files --no-git "$rel"
+    rules_scan write "$rel"
+    say "$REPLY"
+  fi
+  say_out PostToolUse
+}
+
+on_PostToolUseFailure() {
+  json_str tool_name
+  case $REPLY in Bash|PowerShell) ;; *) return 0 ;; esac
+  json_bool is_interrupt && return 0
+  json_str command || return 0
+  local cmd=$REPLY
+  nsit_project
+  nsit_sid
+  nsit_lib rules && fail_record "$cmd"
+  return 0
 }
 
 on_Stop() {

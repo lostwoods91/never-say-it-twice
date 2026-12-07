@@ -229,6 +229,252 @@ for p in '/p/src/app.ts' '/p/.claude/nsit/state/x.md' '/p/README.md' '/p/.claude
 done
 rm -rf "$proj"
 
+echo "Secrets (lib/secrets.sh)"
+NSIT_ROOT=$sol
+. "$sol/lib/secrets.sh"
+# Tokens are built at run time, so that no file of the repo holds one.
+r20=abcdEFGH1234ijklMNOP; r36=$r20${r20:0:16}; at=@   # "@" apart, so no URL with a password sits in the file
+gh_tok="gh""p_$r36"
+sec() { if secret_find "$2"; then got=$REPLY; else got=none; fi; check_eq "secret: $2" "$1" "$got"; }
+sec "a GitHub token" "the staging token is $gh_tok, remember it"
+sec "an AWS access key" "key AKIA""ABCDEFGH12345678 here"
+sec "a URL with a password" "DATABASE_URL=postgres://admin:hunter2${at}db.example.com:5432/app"
+sec "a private key" "-----BEGIN OPENSSH PRIVATE"" KEY-----"
+sec none "-----BEGIN PUBLIC KEY-----"
+sec "an API key (sk-...)" "use sk-""ant-api03-$r20 for tests"
+sec "a secret value (API_KEY)" "API_KEY=Zx81kq0Lmn"
+sec "a secret value (password)" "password: Hunter22!"
+sec none "postgres://user:\${DB_PASS}${at}localhost/app"
+sec none "postgres://user:password${at}localhost/app"
+sec none "Set API_KEY=... in .env"
+sec none "- Login password: required for staging. Why: x. (Sam, 2026-12-07)"
+sec none '- The staging token is in `$STAGING_TOKEN`. Why: never commit it. (Sam, 2026-12-07)'
+sec none "the risk-assess""ment-documentation-file is long"
+sec none '- Run the tests with `TZ=UTC npm test`. Why: date tests. (Sam, 2026-12-07)'
+
+echo "Rules (lib/rules.sh)"
+. "$sol/lib/rules.sh"
+rule_keys '- Never edit `gen/`. Why: generated. (Sam, 2026-12-07) <!-- nsit id=gen-ro watch=edit:gen/** until=merged:redesign -->'
+check_eq "keys: id" "gen-ro" "$K_ID"; check_eq "keys: watch" "edit:gen/**" "$K_WATCH"; check_eq "keys: until" "merged:redesign" "$K_UNTIL"
+rule_keys '- No force push. Why: x. (Sam, 2026-12-07) <!-- nsit id=no-force watch="bash:git push --force" words=push,deploy -->'
+check_eq "keys: quoted watch" "bash:git push --force" "$K_WATCH"; check_eq "keys: words" "push,deploy" "$K_WORDS"
+if rule_keys '<!-- nsit:begin -->'; then bad "keys: the section marker is not a kept line"; else ok; fi
+rule_text '  - Never edit `gen/`. Why: x. (Sam, 2026-12-07) <!-- nsit id=a -->'
+check_eq "rule text" 'Never edit `gen/`. Why: x. (Sam, 2026-12-07)' "$REPLY"
+for g in "gen/a.ts|gen/**" "gen/sub/b.ts|gen/**" "GEN/a.ts|gen/**" "db/x.sql|**/*.sql" "a/b/x.sql|**/*.sql" "gen/a.ts|gen/"; do
+  if watch_glob "${g%%|*}" "${g#*|}"; then ok; else bad "glob matches: $g"; fi
+done
+for g in "src/gen.ts|gen/**" "src/gen/a.ts|gen/**" "db/x.sqlite|**/*.sql"; do
+  if watch_glob "${g%%|*}" "${g#*|}"; then bad "glob doesn't match: $g"; else ok; fi
+done
+whit() { if watch_bash_hit "$2" "$3"; then got=hit; else got=no; fi; check_eq "bash watch $3: $2" "$1" "$got"; }
+whit hit "sed -i 's/a/b/' gen/api.ts" "edit:gen/**"
+whit hit "echo x > gen/api.ts" "edit:gen/**"
+whit hit "rm -f gen/old.ts" "edit:gen/**"
+whit no "cat gen/api.ts" "edit:gen/**"
+whit no "grep foo gen/api.ts > /tmp/out" "edit:gen/**"
+whit no "sed -i s/a/b/ src/app.ts" "edit:gen/**"
+whit hit "git push --force origin main" "bash:git push --force"
+whit no "git push origin main" "bash:git push --force"
+whit hit "make deploy" "bash:make deploy"
+whit no "cmake deploy" "bash:make deploy"
+hd() { cmd_head "$2"; check_eq "command head: $2" "$1" "$REPLY"; }
+hd "npm test" "npm test"
+hd "npm test" "TZ=UTC npm test --silent"
+hd "run-tests.sh" "cd sub && TZ=UTC ./run-tests.sh --verbose"
+hd "npm run build" "env NODE_ENV=production npm run build"
+hd "curl" "curl https://user:pass${at}example.com/x"
+hd "git push origin" "git push origin main"
+
+echo "Phase 2 hooks"
+p2=$(mktemp -d 2>/dev/null || mktemp -d -t nsit2)
+git -C "$p2" init -q && git -C "$p2" config user.name "Sam Tester" && git -C "$p2" config user.email "sam@example.com" && git -C "$p2" config core.autocrlf false
+st2=$p2/.claude/nsit/state
+h2() { env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$p2" "$BASH" "$sol/bin/nsit" hook "$@"; }
+# tp TOOL KEY VALUE...: a tool payload for session s-2, the values JSON-escaped.
+tp() {
+  local t=$1 out sep=""; shift
+  out='{"session_id":"s-2","tool_name":"'$t'","tool_input":{'
+  while [ $# -ge 2 ]; do json_escape "$2"; out="$out$sep\"$1\":\"$REPLY\""; sep=,; shift 2; done
+  printf '%s}}' "$out"
+}
+pr() { json_escape "$1"; printf '{"session_id":"s-2","prompt":"%s"}' "$REPLY"; }
+mkdir -p "$p2/gen" "$p2/src" "$p2/docs"
+printf 'export const api = 1;\n' > "$p2/gen/api.ts"
+printf 'export const app = 1;\n' > "$p2/src/app.ts"
+printf '# Release notes\n' > "$p2/docs/RELEASE.md"
+printf '{\n  "scripts": { "test:unit": "jest" }\n}\n' > "$p2/package.json"
+cat > "$p2/CLAUDE.md" <<'EOF'
+# Shop
+
+- Run the tests with `make test`.
+- Unit tests: `npm run test:unit`. Lint: `npm run lint`.
+- The parser lives in `src/old/parser.ts`; release notes in `docs/RELEASE.md`; deploy from `origin/main`.
+
+<!-- nsit:begin -->
+## Decisions (kept by never-say-it-twice)
+
+- Never edit `gen/` by hand: run the generator. Why: it is overwritten. (Sam Tester, 2026-12-07) <!-- nsit id=gen-ro watch=edit:gen/** -->
+- Never force-push. Why: shared history. (Sam Tester, 2026-12-07) <!-- nsit id=no-force watch="bash:git push --force" -->
+- Leave `legacy/` alone until it is deleted. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=legacy until=gone:legacy watch=edit:legacy/** -->
+- Use the old API until the end of 1999. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=old-api until=date:1999-12-31 -->
+<!-- nsit:end -->
+EOF
+git -C "$p2" add -A && git -C "$p2" commit -qm init
+out=$(printf '{"session_id":"s-2","source":"startup"}' | h2 SessionStart)
+check_has "audit: no Makefile" '`make test`, but there is no Makefile' "$out"
+check_has "audit: missing script" 'package.json has no \"lint\" script' "$out"
+check_has "audit: missing path" '`src/old/parser.ts` doesn'"'"'t exist' "$out"
+case $out in *test:unit*) bad "audit: an existing script is not stale" "$out" ;; *) ok ;; esac
+case $out in *origin/main*) bad "audit: a branch name is not a path" "$out" ;; *) ok ;; esac
+case $out in *RELEASE.md*) bad "audit: an existing path is not stale" "$out" ;; *) ok ;; esac
+check_has "audit: gone: ended" "legacy is gone" "$out"
+check_has "audit: date: ended" "1999-12-31 has passed" "$out"
+check_has "audit: ended rules are to be deleted" "Delete each line with Edit" "$out"
+check_has "index: watch" "gen-ro" "$(cat "$st2/watch" 2>/dev/null)"
+case $(cat "$st2/watch" 2>/dev/null) in *legacy*) bad "index: an ended rule is not watched" ;; *) ok ;; esac
+check_has "index: ended" "legacy" "$(cat "$st2/ended" 2>/dev/null)"
+check_eq "state stays out of git" "" "$(git -C "$p2" status --porcelain --untracked-files=all)"
+
+# S6: break, break, block.
+out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
+check_has "watch: break 1 warns" "This is break 1 of 2" "$out"
+check_has "watch: the warning names the rule" 'Never edit `gen/` by hand' "$out"
+out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
+check_has "watch: break 2 warns" "This is break 2 of 2" "$out"
+out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
+check_has "watch: break 3 is denied" '"permissionDecision":"deny"' "$out"
+check_has "watch: the deny says how to go ahead" "change gen/ anyway" "$out"
+out=$(tp Bash command "sed -i 's/1/2/' gen/api.ts" | h2 PreToolUse)
+check_has "watch: a Bash write is denied too" '"permissionDecision":"deny"' "$out"
+out=$(tp Bash command "cat gen/api.ts" | h2 PreToolUse)
+check_eq "watch: reading is fine" "" "$out"
+out=$(tp Write file_path "$p2/gen/new.ts" content "x" | h2 PreToolUse --big)
+check_eq "watch: creating a new file is fine" "" "$out"
+out=$(tp Edit file_path "$p2/src/app.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
+check_eq "watch: other files are fine" "" "$out"
+out=$(pr "Fix the typo in gen/api.ts" | h2 UserPromptSubmit)
+out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
+check_has "watch: naming the file is not a pass" '"permissionDecision":"deny"' "$out"
+pr "Fix the typo in gen/api.ts anyway, I know it is generated" | h2 UserPromptSubmit >/dev/null
+check_has "watch: go ahead anyway gives a pass" "pass gen-ro" "$(cat "$st2/s-2.turn" 2>/dev/null)"
+out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
+check_eq "watch: the pass allows it" "" "$out"
+pr "Now update the README" | h2 UserPromptSubmit >/dev/null
+out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | h2 PreToolUse --big)
+check_has "watch: the pass lasts one turn" '"permissionDecision":"deny"' "$out"
+out=$(tp Bash command "git push --force origin main" | h2 PreToolUse)
+check_has "watch: a bash rule warns" "This is break 1 of 2" "$out"
+out=$(tp Bash command "git push origin main" | h2 PreToolUse)
+check_eq "watch: another command is fine" "" "$out"
+mkdir -p "$p2/legacy" && printf 'x\n' > "$p2/legacy/a.ts"
+out=$(tp Edit file_path "$p2/legacy/a.ts" old_string x new_string y | h2 PreToolUse --big)
+check_eq "watch: an ended rule doesn't guard" "" "$out"
+rm -rf "$p2/legacy"
+
+# The secret write gate.
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string "x" new_string "- The staging token is $gh_tok. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=tok -->" | h2 PreToolUse --big)
+check_has "secret gate: denied" '"permissionDecision":"deny"' "$out"
+check_has "secret gate: names the kind" "a GitHub token" "$out"
+case $out in *"$r36"*) bad "secret gate: the message never repeats the secret" ;; *) ok ;; esac
+out=$(tp Write file_path "$p2/src/CLAUDE.md" content "DB: postgres://admin:hunter2${at}db/app" | h2 PreToolUse --big)
+check_has "secret gate: a URL with a password, in a new folder CLAUDE.md" '"permissionDecision":"deny"' "$out"
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string "the token $gh_tok" new_string 'the token is in `$STAGING_TOKEN`' | h2 PreToolUse --big)
+check_eq "secret gate: removing a secret is fine" "" "$out"
+out=$(tp Write file_path "$p2/src/config.ts" content "const t = '$gh_tok';" | h2 PreToolUse --big)
+check_eq "secret gate: only instruction files" "" "$out"
+printf 'DB_PASSWORD=s3cretValue9\nNODE_ENV=development\n' > "$p2/.env"
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string "- The db password is s3cretValue9. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=db -->" | h2 PreToolUse --big)
+check_has "secret gate: a value from .env" "the value of DB_PASSWORD from .env" "$out"
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string "- Run in development mode. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=dev -->" | h2 PreToolUse --big)
+check_eq "secret gate: a plain .env value is fine" "" "$out"
+rm -f "$p2/.env"
+out=$(pr "the staging token is $gh_tok, remember it" | h2 UserPromptSubmit)
+check_has "secret prompt: warns" "looks like a secret (a GitHub token)" "$out"
+check_has "secret prompt: says what to keep" "STAGING_TOKEN" "$out"
+case $out in *"$r36"*) bad "secret prompt: the warning never repeats the secret" ;; *) ok ;; esac
+case $(cat "$st2"/* 2>/dev/null) in *"$r36"*) bad "secret prompt: nothing of it reaches the state" ;; *) ok ;; esac
+
+# S4: a failure, then a different form that works.
+printf '{"session_id":"s-2","tool_name":"Bash","tool_input":{"command":"npm test"},"error":"Exit code 1 DATABASE_URL=postgres://admin:hunter2%sdb/app"}' "$at" | h2 PostToolUseFailure --big
+check_has "failure: head noted" "npm test" "$(cat "$st2/s-2.fail" 2>/dev/null)"
+case $(cat "$st2"/* 2>/dev/null) in *hunter2*) bad "failure: no output reaches the state" ;; *) ok ;; esac
+out=$(tp Bash command "npm test" | h2 PostToolUse --big)
+check_eq "failure: an identical retry that works is no lesson" "" "$out"
+check_eq "failure: and it is forgotten" "no" "$([ -f "$st2/s-2.fail" ] && echo yes || echo no)"
+tp Bash command "npm test" | sed 's/"tool_input"/"error":"Exit code 1","tool_input"/' | h2 PostToolUseFailure --big
+out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
+check_has "failure: a different form that works nudges" 'npm test` failed earlier in this session' "$out"
+out=$(tp Bash command "TZ=UTC npm test" | h2 PostToolUse --big)
+check_eq "failure: once" "" "$out"
+tp Bash command "npm run build" | h2 PostToolUseFailure --big
+out=$(tp Bash command "npm run lint" | h2 PostToolUse --big)
+check_eq "failure: another script is not a fix" "" "$out"
+tp Bash command "curl https://user:pass${at}example.com/x" | h2 PostToolUseFailure --big
+case $(cat "$st2/s-2.fail" 2>/dev/null) in *pass@*|*example.com*) bad "failure: only the head is kept" ;; *) ok ;; esac
+
+# S3: task rules, shown when a message uses their words.
+mkdir -p "$p2/.nsit"
+printf '# Task rules (kept by never-say-it-twice)\n\n- Put release notes in `docs/RELEASE.md`, newest first. Why: one place. (Sam Tester, 2026-12-07) <!-- nsit id=release-notes words=release,changelog -->\n' > "$p2/.nsit/tasks.md"
+out=$(tp Write file_path "$p2/.nsit/tasks.md" content x | h2 PostToolUse --big)
+check_eq "tasks: a good write says nothing" "" "$out"
+check_has "tasks: indexed" "release-notes" "$(cat "$st2/words" 2>/dev/null)"
+out=$(pr "Write the release notes for 1.2" | h2 UserPromptSubmit)
+check_has "tasks: shown on a matching word" 'Put release notes in `docs/RELEASE.md`, newest first.' "$out"
+out=$(pr "Add a CHANGELOG entry" | h2 UserPromptSubmit)
+check_has "tasks: any of its words" "release notes" "$out"
+out=$(pr "Fix the login button in the frontend" | h2 UserPromptSubmit)
+check_eq "tasks: not shown otherwise" "" "$out"
+
+# S5: contradictions and duplicates, after a write.
+cat > "$p2/CLAUDE.md" <<'EOF'
+# Shop
+
+- Install with `yarn install`.
+
+<!-- nsit:begin -->
+- Install with `pnpm install`; don't use yarn or `npm install`. Why: we moved. (Sam Tester, 2026-12-07) <!-- nsit id=pm -->
+- Never edit `gen/` by hand. Why: generated. (Sam Tester, 2026-12-07) <!-- nsit id=gen-ro watch=edit:gen/** -->
+<!-- nsit:end -->
+EOF
+mkdir -p "$p2/gen"
+printf '<!-- nsit:begin -->\n- Never edit `gen/` by hand. Why: it is generated. (Sam Tester, 2026-12-07) <!-- nsit id=gen-ro -->\n<!-- nsit:end -->\n' > "$p2/gen/CLAUDE.md"
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string y | h2 PostToolUse --big)
+check_has "conflict: package managers" "different package managers: yarn (CLAUDE.md:3), pnpm (CLAUDE.md:6)" "$out"
+case $out in *": npm ("*|*", npm ("*) bad "conflict: a manager the line says to avoid doesn't count" "$out" ;; *) ok ;; esac
+out=$(tp Write file_path "$p2/gen/CLAUDE.md" content x | h2 PostToolUse --big)
+check_has "conflict: the same rule twice" "the same rule twice: CLAUDE.md:7 and gen/CLAUDE.md:2" "$out"
+check_has "conflict: the same id twice" "the id gen-ro is used twice" "$out"
+printf '# Shop\n\n- Install with `pnpm install`; never `yarn install`.\n' > "$p2/CLAUDE.md"
+rm -f "$p2/gen/CLAUDE.md"
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string y | h2 PostToolUse --big)
+check_eq "conflict: none after the fix" "" "$out"
+
+# S2: until=merged:<branch>.
+cat > "$p2/CLAUDE.md" <<'EOF'
+- Leave `src/` alone until the redesign branch is merged. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=freeze until=merged:redesign watch=edit:src/** -->
+EOF
+git -C "$p2" add -A && git -C "$p2" commit -qm rules
+base=$(git -C "$p2" symbolic-ref --short HEAD)
+git -C "$p2" checkout -qb redesign && printf 'x\n' > "$p2/src/new.ts" && git -C "$p2" add -A && git -C "$p2" commit -qm redesign
+out=$(printf '{"session_id":"s-2"}' | h2 SessionStart)
+case $out in *"redesign branch is merged"*) bad "merged: not while on the branch itself" ;; *) ok ;; esac
+git -C "$p2" checkout -q "$base"
+out=$(printf '{"session_id":"s-2"}' | h2 SessionStart)
+case $out in *"redesign branch is merged"*) bad "merged: not before the merge" ;; *) ok ;; esac
+check_has "merged: guarded before the merge" "freeze" "$(cat "$st2/watch" 2>/dev/null)"
+git -C "$p2" merge -q redesign 2>/dev/null
+out=$(printf '{"session_id":"s-2"}' | h2 SessionStart)
+check_has "merged: ended after the merge" "the redesign branch is merged" "$out"
+case $(cat "$st2/watch" 2>/dev/null) in *freeze*) bad "merged: no longer guarded" ;; *) ok ;; esac
+
+# A secret already kept is reported at session start.
+printf -- '- Deploy token: %s\n' "$gh_tok" > "$p2/CLAUDE.local.md"
+out=$(printf '{"session_id":"s-2"}' | h2 SessionStart)
+check_has "audit: a kept secret" "CLAUDE.local.md:1: holds a GitHub token" "$out"
+case $out in *"$r36"*) bad "audit: never repeats the secret" ;; *) ok ;; esac
+rm -rf "$p2"
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

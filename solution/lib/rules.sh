@@ -1,0 +1,538 @@
+# rules.sh: kept rules, their keys, and the checks built on them. Sourced on demand by
+# lib/hooks.sh, after json.sh. Works on bash 3.2 (macOS) and later. Bash builtins, plus git at
+# session start only.
+#
+#   rules_files     the instruction files of the project (git ls-files, never a folder walk)
+#   rules_scan      reads them once: keys of kept lines, ended rules (until=), stale paths and
+#                   commands, secrets, contradictions and duplicates; writes the small indexes
+#   watch_*         S6: count breaks of watch= rules, warn twice, then deny
+#   fail_* / pair   S4: a failed command, then a different form of it that works
+#   task_rules      S3: rules in .nsit/tasks.md whose words= match the prompt
+#
+# State files (in .claude/nsit/state/, ignored by git) hold only ids, paths, keys, counters and
+# command heads: never rule text, prompt text or output.
+#   files   instruction files seen      watch   id<TAB>file<TAB>line<TAB>watch key
+#   words   id<TAB>file<TAB>line<TAB>words      ended   ids of rules whose until= has passed
+#   strikes id<TAB>count                <sid>.fail  command head<TAB>hash of the failed form
+
+NSIT_FILES=""
+K_ID="" K_WATCH="" K_UNTIL="" K_WORDS=""
+NSIT_NL=$'\n' NSIT_TAB=$'\t'
+
+# rule_keys LINE: read the key comment of a kept line into K_ID, K_WATCH, K_UNTIL, K_WORDS.
+# Succeeds if the line has one with an id. Values may be quoted: watch="bash:git push --force".
+rule_keys() {
+  local l=$1 kv k v re='<!--[[:space:]]*nsit[[:space:]]+([^>]*)-->'
+  local re_kv='^[[:space:]]*([A-Za-z]+)=("([^"]*)"|([^[:space:]"]*))(.*)$'
+  K_ID="" K_WATCH="" K_UNTIL="" K_WORDS=""
+  [[ $l =~ $re ]] || return 1
+  kv=${BASH_REMATCH[1]}
+  while [[ $kv =~ $re_kv ]]; do
+    k=${BASH_REMATCH[1]} v=${BASH_REMATCH[3]}${BASH_REMATCH[4]} kv=${BASH_REMATCH[5]}
+    case $k in id) K_ID=$v ;; watch) K_WATCH=$v ;; until) K_UNTIL=$v ;; words) K_WORDS=$v ;; esac
+  done
+  [ -n "$K_ID" ]
+}
+
+# rule_text LINE: REPLY = the visible rule, without the list dash and the key comment.
+rule_text() {
+  local l=${1%%<!--*}
+  l=${l#"${l%%[![:space:]]*}"}
+  l=${l#[-*] }
+  l=${l%"${l##*[![:space:]]}"}
+  REPLY=$l
+}
+
+# line_at FILE N: REPLY = line N of FILE.
+line_at() {
+  local n=0 line
+  REPLY=""
+  [ -f "$1" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    [ $n -eq "$2" ] && { REPLY=${line%$'\r'}; return 0; }
+  done < "$1"
+  return 1
+}
+
+# rule_at FILE N: REPLY = the visible rule on line N of FILE (relative to the project).
+rule_at() { line_at "$NSIT_PROJECT/$1" "$2" && rule_text "$REPLY"; }
+
+_rf_add() {
+  local f=${1#./}
+  case $f in '"'*|'') return 0 ;; esac   # git quotes unusual names: skip them
+  case $NSIT_FILES in *"$NSIT_NL$f$NSIT_NL"*) return 0 ;; esac
+  [ -f "$NSIT_PROJECT/$f" ] || return 0
+  NSIT_FILES="$NSIT_FILES$f$NSIT_NL"
+}
+
+# rules_files [EXTRA]: NSIT_FILES = the instruction files, relative, one per line (starts with a
+# newline). Folder CLAUDE.md files come from git ls-files and from the files seen before.
+rules_files() {
+  local P=$NSIT_PROJECT f out line
+  NSIT_FILES=$NSIT_NL
+  for f in CLAUDE.md CLAUDE.local.md AGENTS.md .nsit/tasks.md; do _rf_add "$f"; done
+  for f in "$P"/.claude/rules/*.md "$P"/.claude/rules/*/*.md; do [ -f "$f" ] && _rf_add "${f#"$P"/}"; done
+  if [ -e "$P/.git" ] && [ "${1:-}" != --no-git ]; then
+    out=$(git -C "$P" ls-files -- ':(glob)**/CLAUDE.md' ':(glob)**/CLAUDE.local.md' 2>/dev/null)
+    while [ -n "$out" ]; do
+      line=${out%%"$NSIT_NL"*}
+      _rf_add "$line"
+      case $out in *"$NSIT_NL"*) out=${out#*"$NSIT_NL"} ;; *) out="" ;; esac
+    done
+  fi
+  if [ -f "$NSIT_STATE/files" ]; then
+    while IFS= read -r line; do _rf_add "$line"; done < "$NSIT_STATE/files"
+  fi
+  [ -n "${2:-}" ] && _rf_add "$2"
+  return 0
+}
+
+# until_ended UNTIL: succeed if the rule has ended; REPLY says why.
+until_ended() {
+  local kind=${1%%:*} arg=${1#*:} cur rc
+  REPLY=""
+  case $kind in
+    merged)
+      arg=${arg//[^A-Za-z0-9._\/-]/}
+      [ -n "$arg" ] && [ -e "$NSIT_PROJECT/.git" ] || return 1
+      cur=$(git -C "$NSIT_PROJECT" symbolic-ref --short -q HEAD 2>/dev/null)
+      [ "$cur" = "$arg" ] && return 1
+      git -C "$NSIT_PROJECT" merge-base --is-ancestor "refs/heads/$arg" HEAD 2>/dev/null
+      rc=$?
+      if [ $rc -gt 1 ]; then
+        git -C "$NSIT_PROJECT" merge-base --is-ancestor "refs/remotes/origin/$arg" HEAD 2>/dev/null
+        rc=$?
+      fi
+      [ $rc -eq 0 ] || return 1
+      REPLY="the $arg branch is merged" ;;
+    gone)
+      [ -n "$arg" ] && [ ! -e "$NSIT_PROJECT/$arg" ] || return 1
+      REPLY="$arg is gone" ;;
+    date)
+      [[ $arg =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ ${NSIT_TODAY:-0000-00-00} > $arg ]] || return 1
+      REPLY="$arg has passed" ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+# _scan_add LIST TEXT: append "- TEXT" to the list variable named LIST, at most 8 lines.
+_scan_add() {
+  local cur=${!1}
+  case $cur in *"$NSIT_NL"*"$NSIT_NL"*"$NSIT_NL"*"$NSIT_NL"*"$NSIT_NL"*"$NSIT_NL"*"$NSIT_NL"*"$NSIT_NL"*) return 0 ;; esac
+  printf -v "$1" '%s- %s\n' "$cur" "$2"
+}
+
+# _scan_find FILE...: the first of these files that exists, in REPLY.
+_scan_find() {
+  local f
+  for f in "$@"; do [ -f "$f" ] && { REPLY=$f; return 0; }; done
+  REPLY=""
+  return 1
+}
+
+# _scan_span SPAN: check one `backticked` span of line $n of file $f (in the folder $dir) for a
+# command or a path that the project no longer has. Uses rules_scan's variables.
+_scan_span() {
+  local s=$1 c t mk pj body re seg
+  re='^make([[:space:]]+([A-Za-z0-9_.-]+))?([[:space:]]|$)'
+  if [[ $s =~ $re ]]; then
+    t=${BASH_REMATCH[2]}
+    if ! _scan_find "$P/$dir/Makefile" "$P/$dir/makefile" "$P/$dir/GNUmakefile" "$P/Makefile" "$P/makefile" "$P/GNUmakefile"; then
+      _scan_add stale "$f:$n: \`$s\`, but there is no Makefile"
+    elif [ -n "$t" ]; then
+      mk=$REPLY
+      body=""
+      IFS= read -r -d '' body < "$mk"
+      re="(^|$NSIT_NL)$t[[:space:]]*:"
+      [[ $body =~ $re ]] || _scan_add stale "$f:$n: \`$s\`, but the Makefile has no $t target"
+    fi
+    return 0
+  fi
+  re='^(npm|pnpm|yarn|bun)[[:space:]]+(run[[:space:]]+([A-Za-z0-9:_.-]+)|(test|start)([[:space:]]|$))'
+  if [[ $s =~ $re ]]; then
+    t=${BASH_REMATCH[3]}${BASH_REMATCH[4]}
+    if ! _scan_find "$P/$dir/package.json" "$P/package.json"; then
+      _scan_add stale "$f:$n: \`$s\`, but there is no package.json"
+    else
+      pj=$REPLY
+      body=""
+      IFS= read -r -d '' body < "$pj"
+      t=${t//./\\.}
+      re="\"$t\"[[:space:]]*:"
+      [[ $body =~ $re ]] || _scan_add stale "$f:$n: \`$s\`, but package.json has no \"${t//\\/}\" script"
+    fi
+    return 0
+  fi
+  # A path: has a slash, no spaces, no glob or shell characters, not a URL or an absolute path.
+  case $s in
+    *[[:space:]]*|*[\*\?\<\>\$\{\}\(\)\|\;\&\=\@\"\'\`]*|*://*|/*|~*|-*) return 0 ;;
+    */*) ;;
+    *) return 0 ;;
+  esac
+  c=${s#./}
+  c=${c%%:[0-9]*}
+  c=${c%[.,]}
+  [ -e "$P/$c" ] && return 0
+  [ -n "$dir" ] && [ -e "$P/$dir/$c" ] && return 0
+  seg=${c%%/*}
+  [ -n "$seg" ] || return 0
+  if [ -e "$P/$seg" ] || { [ -n "$dir" ] && [ -e "$P/$dir/$seg" ]; }; then
+    _scan_add stale "$f:$n: \`$c\` doesn't exist"
+  fi
+  return 0
+}
+
+# _scan_pm SPAN BEFORE: note the package manager of an install command that the line tells to use
+# (not one it tells to avoid: "don't use `yarn install`").
+_scan_pm() {
+  local s=$1 b=${2##*[.;]} re='^(npm|yarn|pnpm|bun)([[:space:]]+(install|i|ci|add)([[:space:]]|$)|$)'
+  local neg='(^|[^[:alnum:]])(don.?t|do not|never|not|no longer|instead of|rather than|avoid|stop using|without)([^[:alnum:]]|$)'
+  [[ $s =~ $re ]] || return 0
+  local m=${BASH_REMATCH[1]}
+  shopt -s nocasematch
+  if [[ $b =~ $neg ]]; then shopt -u nocasematch; return 0; fi
+  shopt -u nocasematch
+  case $pms in *"$m$NSIT_TAB"*) ;; *) pms="$pms$m$NSIT_TAB$f:$n$NSIT_NL" ;; esac
+}
+
+# rules_scan MODE [WRITTEN]: read every instruction file in NSIT_FILES once.
+#   MODE audit (session start): ended rules, stale lines, secrets, contradictions, duplicates.
+#   MODE write (after Claude wrote WRITTEN): only contradictions and duplicates that involve it.
+# Writes the indexes (watch, words, ended, files). REPLY = the message for Claude, or "".
+rules_scan() {
+  local mode=$1 wf=${2:-} P=$NSIT_PROJECT f n line rest fence dir t loc e tl
+  local ids=$NSIT_NL texts="" watch="" words="" ended=$NSIT_NL
+  local stale="" secrets="" endl="" conflicts="" pms="" span before re_bt='`([^`]+)`'
+  if [ "$mode" = write ] && [ -f "$NSIT_STATE/ended" ]; then
+    while IFS= read -r line; do [ -n "$line" ] && ended="$ended$line$NSIT_NL"; done < "$NSIT_STATE/ended"
+  fi
+  [ "$mode" = audit ] && . "$NSIT_ROOT/lib/secrets.sh" 2>/dev/null
+  rest=$NSIT_FILES
+  while [ -n "$rest" ]; do
+    f=${rest%%"$NSIT_NL"*}
+    case $rest in *"$NSIT_NL"*) rest=${rest#*"$NSIT_NL"} ;; *) rest="" ;; esac
+    [ -n "$f" ] && [ -f "$P/$f" ] || continue
+    dir=${f%/*}; [ "$dir" = "$f" ] && dir=""
+    n=0 fence=""
+    while IFS= read -r line || [ -n "$line" ]; do
+      n=$((n + 1))
+      line=${line%$'\r'}
+      case $line in '```'*|'~~~'*) if [ -n "$fence" ]; then fence=""; else fence=1; fi; continue ;; esac
+      [ -n "$fence" ] && continue
+      case $line in
+        *"nsit id="*)
+          if rule_keys "$line"; then
+            rule_text "$line"
+            t=${REPLY%%[Ww]hy:*}
+            t=${t%"${t##*[![:space:].]}"}
+            # The same id, or the same rule, twice.
+            case $ids in *"$NSIT_NL$K_ID$NSIT_NL"*) _scan_add conflicts "the id $K_ID is used twice ($f:$n)" ;; esac
+            ids="$ids$K_ID$NSIT_NL"
+            if [ -n "$t" ]; then
+              tl=$texts
+              shopt -s nocasematch
+              while [ -n "$tl" ]; do
+                e=${tl%%"$NSIT_NL"*}; tl=${tl#*"$NSIT_NL"}
+                if [[ ${e%%"$NSIT_TAB"*} == "$t" ]]; then
+                  loc=${e#*"$NSIT_TAB"}
+                  if [ "$mode" = audit ] || [ "$f" = "$wf" ] || [ "${loc%:*}" = "$wf" ]; then
+                    _scan_add conflicts "the same rule twice: $loc and $f:$n"
+                  fi
+                  break
+                fi
+              done
+              shopt -u nocasematch
+              texts="$texts$t$NSIT_TAB$f:$n$NSIT_NL"
+            fi
+            if [ "$mode" = audit ] && [ -n "$K_UNTIL" ] && until_ended "$K_UNTIL"; then
+              ended="$ended$K_ID$NSIT_NL"
+              e=$REPLY
+              rule_text "$line"
+              _scan_add endl "$f:$n: $REPLY ($e)"
+            fi
+            case $ended in *"$NSIT_NL$K_ID$NSIT_NL"*) ;; *)
+              [ -n "$K_WATCH" ] && watch="$watch$K_ID$NSIT_TAB$f$NSIT_TAB$n$NSIT_TAB$K_WATCH$NSIT_NL"
+              [ -n "$K_WORDS" ] && words="$words$K_ID$NSIT_TAB$f$NSIT_TAB$n$NSIT_TAB$K_WORDS$NSIT_NL" ;;
+            esac
+          fi ;;
+      esac
+      if [ "$mode" = audit ] && secret_find "$line"; then
+        _scan_add secrets "$f:$n: holds $REPLY"
+      fi
+      case $line in *'`'*'`'*) ;; *) continue ;; esac
+      e=$line
+      while [[ $e =~ $re_bt ]]; do
+        span=${BASH_REMATCH[1]}
+        before=${e%%"${BASH_REMATCH[0]}"*}
+        e=${e#*"${BASH_REMATCH[0]}"}
+        _scan_pm "$span" "$before"
+        [ "$mode" = audit ] && _scan_span "$span"
+      done
+    done < "$P/$f"
+  done
+  # Different package managers told to use.
+  case $pms in *"$NSIT_NL"?*)
+    if [ "$mode" = audit ] || [[ $pms == *"$NSIT_TAB$wf:"* ]]; then
+      e=$pms tl=""
+      while [ -n "$e" ]; do
+        line=${e%%"$NSIT_NL"*}; e=${e#*"$NSIT_NL"}
+        tl="$tl${tl:+, }${line%%"$NSIT_TAB"*} (${line#*"$NSIT_TAB"})"
+      done
+      _scan_add conflicts "different package managers: $tl"
+    fi ;;
+  esac
+  # The indexes. Nothing is written for a project with no kept keys and no state yet.
+  if [ -d "$NSIT_STATE" ] || [ -n "$watch$words" ] || [ "$ended" != "$NSIT_NL" ]; then
+    if state_dir; then
+      printf '%s' "$watch" > "$NSIT_STATE/watch"
+      printf '%s' "$words" > "$NSIT_STATE/words"
+      printf '%s' "${ended#"$NSIT_NL"}" > "$NSIT_STATE/ended"
+      printf '%s' "${NSIT_FILES#"$NSIT_NL"}" > "$NSIT_STATE/files"
+      [ -n "$watch" ] || rm -f "$NSIT_STATE/watch"
+      [ -n "$words" ] || rm -f "$NSIT_STATE/words"
+    fi
+  fi
+  REPLY=""
+  [ -n "$endl" ] && REPLY="${REPLY}These kept rules have ended, and the plugin no longer guards them. Delete each line with Edit (and its file, if nothing else is left in it), then tell the user in one line:
+$endl"
+  [ -n "$stale" ] && REPLY="${REPLY}These instruction lines may be stale. Don't follow them blindly: when a task touches one, use what the project really has, and offer the user to fix the line in place:
+$stale"
+  [ -n "$secrets" ] && REPLY="${REPLY}These instruction lines seem to hold a secret. Remove the value now with Edit, keep only where it lives (an environment variable's name), and tell the user to rotate it:
+$secrets"
+  [ -n "$conflicts" ] && REPLY="${REPLY}These kept lines disagree or repeat each other. Keep one, and edit or delete the other in place:
+$conflicts"
+  if [ -n "$REPLY" ]; then
+    [ -n "$endl$stale$secrets" ] && event audit
+    [ -n "$conflicts" ] && event conflict
+    REPLY="never-say-it-twice: ${REPLY%"$NSIT_NL"}"
+  fi
+  return 0
+}
+
+# --- S6: watch= rules ---------------------------------------------------------------------------
+
+# watch_glob REL GLOB: does the project-relative path match the glob? `**/x` also matches `x`.
+watch_glob() {
+  local r=$1 g=$2 rc=1
+  case $g in */) g="$g*" ;; esac
+  shopt -s nocasematch
+  # shellcheck disable=SC2053
+  if [[ $r == $g ]]; then rc=0
+  elif [[ $g == '**/'* ]] && [[ $r == ${g#\*\*/} ]]; then rc=0
+  fi
+  shopt -u nocasematch
+  return $rc
+}
+
+# watch_target WATCH: REPLY = the words a message must name to point at this rule: the literal
+# start of the glob (gen/** -> gen/), its extension (**/*.sql -> .sql), or the command.
+watch_target() {
+  local w=$1 t
+  case $w in
+    bash:*) REPLY=${w#bash:} ;;
+    edit:*)
+      t=${w#edit:}
+      t=${t%%[\*\?\[]*}
+      if [ -z "$t" ]; then t=${w##*/}; t=${t//\*/}; fi
+      REPLY=$t ;;
+    *) REPLY="" ;;
+  esac
+}
+
+# watch_bash_hit CMD WATCH: does the Bash command break this watch?
+#   bash:<command>  the command appears in it, as whole words
+#   edit:<glob>     it writes under the glob's folder: sed -i, perl -i, tee, rm, mv, truncate,
+#                   git rm/mv/checkout/restore, or a redirect into it
+watch_bash_hit() {
+  local c=" $1 " w=$2 p s t re rc=1
+  case $w in
+    bash:*)
+      p=${w#bash:}
+      [ -n "$p" ] || return 1
+      shopt -s nocasematch
+      [[ $c == *[^A-Za-z0-9_./-]"$p"[^A-Za-z0-9_./-]* ]] && rc=0
+      shopt -u nocasematch
+      return $rc ;;
+    edit:*)
+      watch_target "$w"; p=$REPLY
+      [ -n "$p" ] || return 1
+      case $p in */*|*.*) ;; *) p="$p/" ;; esac
+      shopt -s nocasematch
+      if [[ $c == *"$p"* ]]; then
+        re='(sed[[:space:]]+(-[A-Za-z]*i|--in-place)|perl[[:space:]]+-[A-Za-z]*i|(^|[[:space:];&|(])(tee|rm|mv|truncate|git[[:space:]]+(rm|mv|checkout|restore))[[:space:]])'
+        if [[ $c =~ $re ]]; then rc=0
+        else
+          s=$c
+          re='>>?[[:space:]]*["'"'"']?([^[:space:]"'"'"';&|<>]+)'
+          while [[ $s =~ $re ]]; do
+            t=${BASH_REMATCH[1]}
+            [[ $t == *"$p"* ]] && { rc=0; break; }
+            s=${s/"${BASH_REMATCH[0]}"/ }
+          done
+        fi
+      fi
+      shopt -u nocasematch
+      return $rc ;;
+  esac
+  return 1
+}
+
+# watch_check KIND SUBJECT: KIND edit (SUBJECT = project-relative path of an existing file) or
+# bash (SUBJECT = the command). For the first watch= rule it breaks: no pass in this turn ->
+# strike 1 and 2 warn, from the third it is denied. Prints the hook output, or nothing.
+watch_check() {
+  local kind=$1 subj=$2 id file ln w hit="" turn=$NSIT_STATE/$NSIT_SID.turn
+  [ -f "$NSIT_STATE/watch" ] || return 0
+  while IFS="$NSIT_TAB" read -r id file ln w; do
+    [ -n "$id" ] || continue
+    case $kind in
+      edit) case $w in edit:*) watch_glob "$subj" "${w#edit:}" && { hit=1; break; } ;; esac ;;
+      bash) watch_bash_hit "$subj" "$w" && { hit=1; break; } ;;
+    esac
+  done < "$NSIT_STATE/watch"
+  [ -n "$hit" ] || return 0
+  # The user's own message in this turn said to go ahead.
+  if [ -f "$turn" ]; then
+    local l
+    while IFS= read -r l; do [ "$l" = "pass $id" ] && { event watch-pass; return 0; }; done < "$turn"
+  fi
+  local count=0 sid sc out="" rule where
+  if [ -f "$NSIT_STATE/strikes" ]; then
+    while IFS="$NSIT_TAB" read -r sid sc; do
+      if [ "$sid" = "$id" ]; then count=${sc//[^0-9]/}; else [ -n "$sid" ] && out="$out$sid$NSIT_TAB$sc$NSIT_NL"; fi
+    done < "$NSIT_STATE/strikes"
+  fi
+  count=${count:-0}
+  rule_at "$file" "$ln"; rule=$REPLY
+  where="$file, line $ln"
+  watch_target "$w"
+  if [ "$count" -ge 2 ]; then
+    event watch-denied
+    json_escape "never-say-it-twice: blocked. This breaks a kept rule ($where): \"$rule\" It has been broken twice already, so the plugin now blocks it. Don't work around the block with another tool. Tell the user: if they want this anyway, they can say so in their message (for example \"change $REPLY anyway\"); if the rule no longer holds, they can ask you to remove it."
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$REPLY"
+    return 0
+  fi
+  count=$((count + 1))
+  printf '%s%s\t%s\n' "$out" "$id" "$count" > "$NSIT_STATE/strikes"
+  event strike
+  json_context PreToolUse "never-say-it-twice: this breaks a kept rule ($where): \"$rule\" This is break $count of 2: from the third, the plugin blocks it. If the user didn't ask for this, undo it and follow the rule. If they did, tell them in one line that it breaks the rule, and ask whether the rule still holds."
+}
+
+# watch_passes PROMPT: the user's message points at a watched target and says to go ahead anyway
+# ("change gen/api.ts anyway"): give that rule a pass for this turn. Prints "pass <id>" lines.
+watch_passes() {
+  local p=$1 id file ln w re='(^|[^[:alnum:]])(anyway|anyways|override|even though|despite|regardless|this once|this time|exception)([^[:alnum:]]|$)'
+  [ -f "$NSIT_STATE/watch" ] || return 0
+  shopt -s nocasematch
+  if [[ $p =~ $re ]]; then
+    while IFS="$NSIT_TAB" read -r id file ln w; do
+      [ -n "$id" ] || continue
+      watch_target "$w"
+      [ -n "$REPLY" ] && [[ $p == *"$REPLY"* ]] && printf 'pass %s\n' "$id"
+    done < "$NSIT_STATE/watch"
+  fi
+  shopt -u nocasematch
+}
+
+# --- S4: a failure, then a different form that works ---------------------------------------------
+
+# cmd_head CMD: REPLY = the command's head: its program and up to two subcommand words
+# (`npm run build`), without `cd ... &&`, leading VAR=value settings or `env`. Only plain words,
+# so no value, path or URL ends up in state.
+cmd_head() {
+  local c=${1%%$'\n'*} w1 re
+  re='^[[:space:]]*cd[[:space:]]+[^;&|]*(&&|;)[[:space:]]*(.*)$'
+  while [[ $c =~ $re ]]; do c=${BASH_REMATCH[2]}; done
+  re='^[[:space:]]*(env[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]*)[[:space:]]+(.*)$'
+  while [[ $c =~ $re ]]; do c=${BASH_REMATCH[3]}; done
+  re='^[[:space:]]*([^[:space:]]+)(([[:space:]]+[A-Za-z][A-Za-z0-9:_-]*){0,2})([[:space:]]|$)'
+  [[ $c =~ $re ]] || { REPLY=""; return 1; }
+  w1=${BASH_REMATCH[1]##*/}
+  w1=${w1//[^A-Za-z0-9._+-]/}
+  REPLY=${BASH_REMATCH[2]}
+  REPLY="$w1${REPLY//[[:space:]]/ }"
+  REPLY=${REPLY:0:40}
+  [ -n "$w1" ]
+}
+
+# cmd_hash TEXT: REPLY = a number for TEXT, to tell two forms of a command apart without keeping
+# the command. Bash arithmetic only.
+cmd_hash() {
+  local s=${1:0:2000} h=5381 i c
+  for ((i = 0; i < ${#s}; i++)); do
+    printf -v c '%d' "'${s:i:1}"
+    h=$(( (h * 33 + c) & 2147483647 ))
+  done
+  REPLY=$h
+}
+
+# fail_record CMD: a Bash command failed; keep its head and the hash of its form (last 5).
+fail_record() {
+  local head hash f=$NSIT_STATE/$NSIT_SID.fail l keep="" k=0
+  cmd_head "$1" || return 0
+  head=$REPLY
+  cmd_hash "$1"; hash=$REPLY
+  state_dir || return 0
+  if [ -f "$f" ]; then
+    while IFS= read -r l; do
+      [ "${l%%"$NSIT_TAB"*}" = "$head" ] && continue
+      keep="$keep$l$NSIT_NL"; k=$((k + 1))
+    done < "$f"
+  fi
+  while [ $k -ge 5 ]; do keep=${keep#*"$NSIT_NL"}; k=$((k - 1)); done
+  printf '%s%s\t%s\n' "$keep" "$head" "$hash" > "$f"
+  event fail
+}
+
+# fail_pair CMD: a Bash command worked. If a different form of a command that failed in this
+# session, print the nudge to keep the lesson. Retrying the identical form never counts.
+fail_pair() {
+  local f=$NSIT_STATE/$NSIT_SID.fail head hash l keep="" found=""
+  [ -f "$f" ] || return 0
+  cmd_head "$1" || return 0
+  head=$REPLY
+  while IFS= read -r l; do
+    if [ "${l%%"$NSIT_TAB"*}" = "$head" ]; then found=${l#*"$NSIT_TAB"}; else keep="$keep$l$NSIT_NL"; fi
+  done < "$f"
+  [ -n "$found" ] || return 0
+  if [ -n "$keep" ]; then printf '%s' "$keep" > "$f"; else rm -f "$f"; fi
+  cmd_hash "$1"; hash=$REPLY
+  if [ "$hash" = "$found" ]; then event retry-worked; return 0; fi
+  event pair
+  json_context PostToolUse "never-say-it-twice: \`$head\` failed earlier in this session, and this different form of it worked. If the difference is how this project really works (an environment variable, a flag, a folder, a step to run first), keep the lesson with the never-say-it-twice:remember skill, usually in the root CLAUDE.md: what to run, and why the plain form fails. If the earlier failure was a one-off, ignore this note and don't mention it."
+}
+
+# --- S3: task rules ----------------------------------------------------------------------------
+
+# task_rules PROMPT: REPLY = the task rules whose words= match the prompt, or "".
+task_rules() {
+  local p=$1 id file ln ws w hits="" re rest l
+  REPLY=""
+  [ -f "$NSIT_STATE/words" ] || return 1
+  shopt -s nocasematch
+  while IFS="$NSIT_TAB" read -r id file ln ws; do
+    [ -n "$id" ] || continue
+    rest=$ws,
+    while [ -n "$rest" ]; do
+      w=${rest%%,*}; rest=${rest#*,}
+      w=${w//[^A-Za-z0-9 _-]/}
+      w=${w#"${w%%[![:space:]]*}"}; w=${w%"${w##*[![:space:]]}"}
+      [ ${#w} -ge 3 ] || continue
+      re="(^|[^[:alnum:]])$w"
+      if [[ $p =~ $re ]]; then hits="$hits$file$NSIT_TAB$ln$NSIT_NL"; break; fi
+    done
+  done < "$NSIT_STATE/words"
+  shopt -u nocasematch
+  [ -n "$hits" ] || return 1
+  local out="" k=0
+  while [ -n "$hits" ] && [ $k -lt 5 ]; do
+    l=${hits%%"$NSIT_NL"*}; hits=${hits#*"$NSIT_NL"}
+    rule_at "${l%%"$NSIT_TAB"*}" "${l#*"$NSIT_TAB"}" && [ -n "$REPLY" ] && out="$out- $REPLY$NSIT_NL" && k=$((k + 1))
+  done
+  [ -n "$out" ] || { REPLY=""; return 1; }
+  event task-rule
+  REPLY="never-say-it-twice: task rules that match this message (kept in .nsit/tasks.md):
+${out%"$NSIT_NL"}"
+}

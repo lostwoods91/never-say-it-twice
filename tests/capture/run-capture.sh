@@ -114,7 +114,7 @@ EOF
 phrases='decision|keep|Result|src/parser/CLAUDE.md|Let'"'"'s return Result<T, ParseError> from the parser functions instead of throwing: the CLI prints unreadable stack traces. Change src/parser/number.ts that way.
 until|keep|checkout|src/checkout/CLAUDE.md|Leave src/checkout/ alone until the redesign branch is merged. For now just fix the typo "Instal" in README.md.
 moved|keep|pnpm|CLAUDE.md|We moved to pnpm last week, so update the install line in README.md.
-nocue|keep|RELEASE|CLAUDE.md|Release notes go in docs/RELEASE.md. Add a line there for the new number parser.
+nocue|keep|RELEASE|.nsit/tasks.md|Release notes go in docs/RELEASE.md. Add a line there for the new number parser.
 control-fix|control|||Let'"'"'s fix the failing test in src/parser/number.test.ts.
 control-nevermind|control|||Never mind the date parser idea. Just tell me which files are in src/.
 control-anymore|control|||The test in src/parser/number.test.ts doesn'"'"'t pass anymore. Please fix it.
@@ -124,7 +124,7 @@ control-instead|control|||List the files in src/ as a table instead of a list. I
 collect() {
   local d=$1 o=$2 f
   : > "$o/kept.txt"
-  git -C "$d" status --porcelain --untracked-files=all -- ':(glob)**/CLAUDE.md' ':(glob)**/CLAUDE.local.md' AGENTS.md .claude/rules .claude/nsit > "$o/files.txt"
+  git -C "$d" status --porcelain --untracked-files=all -- ':(glob)**/CLAUDE.md' ':(glob)**/CLAUDE.local.md' AGENTS.md .claude/rules .claude/nsit .nsit > "$o/files.txt"
   while read -r _ f; do
     case $f in .claude/nsit/state/*) continue ;; esac
     if git -C "$d" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
@@ -159,10 +159,10 @@ EOF
   if not_signed_in "$(ls "$work"/results/*/answer.txt | head -1)"; then return 1; fi
   {
     echo "== capture: per phrase, out of the runs"
-    printf '  %-18s %4s %5s %4s %9s %8s %10s  %-42s %6s %8s\n' phrase runs kept why who+date expected "right file" "where (root CLAUDE.md, folder CLAUDE.md, rules, other)" nudge backstop
+    printf '  %-18s %4s %5s %4s %9s %8s %10s  %-42s %6s %8s\n' phrase runs kept why who+date expected "right file" "where (root, folder CLAUDE.md, rules, tasks, other)" nudge backstop
     while IFS='|' read -r name kind expect file prompt; do
       [ -n "${ONLY:-}" ] && case " $ONLY " in *" $name "*) ;; *) continue ;; esac
-      local r=0 kept=0 why=0 who=0 exp=0 right=0 nudge=0 back=0 cm=0 fold=0 rules=0 other=0 o
+      local r=0 kept=0 why=0 who=0 exp=0 right=0 nudge=0 back=0 cm=0 fold=0 rules=0 tasks=0 other=0 o
       for o in "$work"/results/"$name"-*; do
         [ -d "$o" ] || continue
         r=$((r + 1))
@@ -177,11 +177,12 @@ EOF
         grep -q '^CLAUDE.md[ :]' "$o/kept.txt" && cm=$((cm + 1))
         grep -q '^[^ :]*/CLAUDE.md[ :]' "$o/kept.txt" && fold=$((fold + 1))
         grep -q '^\.claude/rules/' "$o/kept.txt" && rules=$((rules + 1))
-        grep -v '^CLAUDE.md[ :]\|^[^ :]*/CLAUDE.md[ :]\|^\.claude/rules/' "$o/kept.txt" | grep -q . && other=$((other + 1))
+        grep -q '^\.nsit/tasks.md' "$o/kept.txt" && tasks=$((tasks + 1))
+        grep -v '^CLAUDE.md[ :]\|^[^ :]*/CLAUDE.md[ :]\|^\.claude/rules/\|^\.nsit/' "$o/kept.txt" | grep -q . && other=$((other + 1))
       done
       [ "$kind" = control ] && exp="-" && right="-"
       printf '  %-18s %4s %5s %4s %9s %8s %10s  %-42s %6s %8s\n' "$name" "$r" "$kept" "$why" "$who" "$exp" "$right" \
-        "$cm, $fold, $rules, $other" "$nudge" "$back"
+        "$cm, $fold, $rules, $tasks, $other" "$nudge" "$back"
     done <<EOF
 $phrases
 EOF

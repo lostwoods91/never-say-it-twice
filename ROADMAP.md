@@ -25,7 +25,7 @@ We picked A, plus the best parts of B and C:
 | Project-wide facts, commands, lessons | Root `CLAUDE.md`, between `<!-- nsit:begin -->` and `<!-- nsit:end -->` (at most 30 lines), or an existing line edited in place | Claude Code at launch | Committed |
 | Folder rules | A `CLAUDE.md` in that folder, e.g. `src/parser/CLAUDE.md`, in a managed section | Claude Code, when Claude reads, writes or edits a file in that folder | Committed |
 | Rules for a file pattern across folders (e.g. `*.sql`) | `.claude/rules/nsit-<topic>.md` with `paths:`. Every write under `.claude/` asks the user for approval | Claude Code, when a matching file is touched | Committed |
-| Task rules (e.g. "when writing release notes…") | Phase 2. Not under `.claude/`, so that writing them doesn't ask for approval | Our UserPromptSubmit hook, on a word match | Committed |
+| Task rules (e.g. "when writing release notes…") | `.nsit/tasks.md`, each line with `words=`. Not under `.claude/`, so that writing them doesn't ask for approval | Our UserPromptSubmit hook, on a word match | Committed |
 | Counters and ids only, no free text | `.claude/nsit/state/` (its own `.gitignore` holds `*`) | Our hooks | Ignored |
 | Personal preferences (phase 3) | `CLAUDE.local.md` | Claude Code at launch | Not committed |
 
@@ -152,12 +152,14 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
 - one `try-plugin` run of S1–S6 on a small fixture repo works end to end;
 - the README sections "what it writes where" and "warn or block" are written.
 
-- [ ] Secret write gate: deny secrets in any kept file, and warn on prompts that contain a token.
-- [ ] S6 block: `watch=edit:<glob>` and `watch=bash:<command>` keys, written when the rule is kept. Keeping a rule blocks nothing: the hooks count breaks, warn on the first two and deny from the third. The user's own prompt gives a one-time pass. `watch=edit` applies to changing existing files, not to creating new ones: "never edit an existing migration" still allows a new migration. Instruction files are never blocked: writing `src/checkout/CLAUDE.md` is not a change to the frozen code.
-- [ ] S4 failure pairing: record only the head of a failing command. When a different form of the command succeeds, nudge Claude to keep the lesson in `CLAUDE.md`. Retrying the identical command never counts as a fix.
-- [ ] S2 expiry and audit: `until=merged:<branch>` and `until=gone:<path>`. Flag backticked paths and `make` / `npm run` targets in instruction files that no longer exist. Check single paths with the builtin `[ -e ]`. Where a whole file list is needed, write `git ls-files` into a file in `state/` and grep that file, never a pipe (see "Timings"). Never walk the folders.
-- [ ] S3 scope: folder `CLAUDE.md` files and native `paths:` rules, plus task rules matched by word on the prompt. Task rules live outside `.claude/`, because every write there asks for approval.
-- [ ] S5 clean: in-place edits guided by the skill. After a write, warn about package-manager contradictions and exact duplicates.
+- [x] Secret write gate: deny secrets in any kept file, and warn on prompts that contain a token. (`lib/secrets.sh`: known token shapes, a URL with a password, a random-looking value after a secret-looking name, and secret values from `.env*`. Only what a write adds is checked, so removing a secret is fine. The session-start audit also reports a secret already kept.)
+- [x] S6 block: `watch=edit:<glob>` and `watch=bash:<command>` keys, written when the rule is kept. Keeping a rule blocks nothing: the hooks count breaks, warn on the first two and deny from the third. The user's own prompt gives a one-time pass. `watch=edit` applies to changing existing files, not to creating new ones: "never edit an existing migration" still allows a new migration. Instruction files are never blocked: writing `src/checkout/CLAUDE.md` is not a change to the frozen code.
+- [x] S4 failure pairing: record only the head of a failing command. When a different form of the command succeeds, nudge Claude to keep the lesson in `CLAUDE.md`. Retrying the identical command never counts as a fix.
+- [x] S2 expiry and audit: `until=merged:<branch>` and `until=gone:<path>`. Flag backticked paths and `make` / `npm run` targets in instruction files that no longer exist. Check single paths with the builtin `[ -e ]`. Where a whole file list is needed, write `git ls-files` into a file in `state/` and grep that file, never a pipe (see "Timings"). Never walk the folders.
+- [x] S3 scope: folder `CLAUDE.md` files and native `paths:` rules, plus task rules matched by word on the prompt. Task rules live outside `.claude/`, because every write there asks for approval.
+- [x] S5 clean: in-place edits guided by the skill. After a write, warn about package-manager contradictions and exact duplicates.
+- [x] README "What it writes, and where" and "Warn or block".
+- [ ] End to end: `tests/e2e/run-scenarios.sh` plays S1–S6 and the secret case across sessions with a real Claude (built, waiting for a signed-in run).
 
 ### Phase 3: test and tune (Mon–Tue)
 
@@ -302,3 +304,13 @@ In two large Unreal Engine projects, with about 23,000 and 77,000 tracked files 
 - **7 Dec, the third capture run (the changed phrases only).**
   - The parser decision was kept in 5/5 runs, all in `src/parser/CLAUDE.md`, with only the weak cue's nudge and no backstop. The checkout freeze was kept in 5/5, all in `src/checkout/CLAUDE.md` (4/5 before the skill change), every time with `watch=` and never `block=`.
   - The four control prompts kept nothing in 20/20 runs, and the backstop never fired. The two tasks with cue words got the nudge in 5/5 each, as expected. Claude did the task and said nothing about the plugin or about saving.
+- **7 Dec, phase 2 choices.**
+  - Task rules live in `.nsit/tasks.md` at the project root: outside `.claude/`, so writing them asks nothing, and not a file Claude Code loads, so they cost nothing in other tasks. The UserPromptSubmit hook shows a rule when the message uses one of its `words=` (a word start, any case). The capture test's release-notes phrase now expects that file.
+  - A pass for a watched rule needs the user's message to name the target (`gen/`, the command) and to say go ahead: "anyway", "override", "even though", "despite", "regardless", "this once", "this time", "exception". Naming the file alone is not a pass, or a rule broken on request would never block. Breaks are counted per edit or command, across sessions, in `state/strikes`, and never reset by themselves.
+  - `watch=edit` also catches Bash writes under the glob's folder: `sed -i`, `perl -i`, `tee`, `rm`, `mv`, `truncate`, `git rm/mv/checkout/restore`, and a redirect into it. Reading is never a break.
+  - Failure pairing keeps a command's head (its program and up to two plain words, such as `npm run build`: no value, path or URL) and a hash of the whole command, computed with bash arithmetic. A different form that works nudges once. The identical form working means a flaky failure: no nudge, and the failure is forgotten.
+  - `until=merged:<branch>` follows git's own meaning of merged, so a branch with no commits of its own counts as merged. It never ends while that branch is checked out, it tries `origin/<branch>` too, and an unknown branch keeps the rule.
+  - The audit lists instruction files with `git ls-files` and pathspecs, whose output is a few lines, plus the files written before (`state/files`). It never walks the folders. A backticked path is flagged only when its first folder exists, so `origin/main` is not taken for a path.
+  - After a write, only conflicts that involve the written file are reported; the session start reports them all.
+  - `lib/rules.sh` and `lib/secrets.sh` are sourced only by the hooks that need them. In Git Bash, an Edit hook with one watch rule costs about 5 ms more than with none, and the session start with the audit about 160 ms in a small repo.
+  - Left for phase 3: re-checking `until=` after a `git merge` or `git pull` in the middle of a session, watches from lines people wrote by hand, and the lockfile check.
