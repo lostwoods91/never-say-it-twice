@@ -276,6 +276,48 @@ sec none "- Login password: required for staging. Why: x. (Sam, 2026-12-07)"
 sec none '- The staging token is in `$STAGING_TOKEN`. Why: never commit it. (Sam, 2026-12-07)'
 sec none "the risk-assess""ment-documentation-file is long"
 sec none '- Run the tests with `TZ=UTC npm test`. Why: date tests. (Sam, 2026-12-07)'
+# Shapes the first gate missed (review, 7 Dec). Values built at run time, like the tokens above.
+hx=8f3a9c2e7b1d4f6a""0c5e9b2d7f1a3c8e; sha40=3b1f0a9c4d5e6f70""8192a3b4c5d6e7f8a9b0c1d2; sha64=$hx$hx
+sec "a secret value (token)" "the staging token is $hx"
+sec "a bearer token" "Authorization: Bearer $hx"
+sec "basic auth credentials" "Authorization: Basic c2FtOnMzY3IzdF9wdzEy"
+sec "a secret value (password)" "password=hunt""er2"
+sec "a secret value (DB_PASS)" "DB_PASS=Tr0ub""4dor&3"
+sec "a secret value (secret_key_base)" "secret_key_base: $sha64"
+sec "a secret value (password)" "the admin password is CorrectHorse""BatteryStaple"
+sec "a secret value (PGPASSWORD)" "PGPASSWORD=s3cr""3tpw"
+sec "a secret value (SENTRY_DSN)" "SENTRY_DSN=https://abc123def456${at}o123.ingest.sentry.io/456"
+sec "a secret value (GITHUB_TOKEN)" "GITHUB_TOKEN=$hx"
+sec "a secret value (token)" "use this token: $hx"
+sec "a key-like value next to a secret's name" "the token for staging $hx"
+sec "a key-like value next to a secret's name" "the deploy key, Zx81kq0Lmn""Q7pR2sT9uVw, goes in the vault"
+check_eq "secret: on the third line of a text" "a secret value (DB_PASS)" "$(secret_find "# Notes
+- Run the tests.
+- DB_PASS=Tr0ub""4dor&3 for staging." && echo "$REPLY")"
+# Names that contain a secret's word, and values that are no secret.
+sec none "- Pin the deploy action to commit $sha40. Why: the auth step changed. (Sam, 2026-12-07)"
+sec none "- The sha256 of the signing key is $sha64."
+sec none "- The release token's checksum is $sha64."
+sec none "TOKENIZER=bert-base-uncased123"
+sec none "AUTHOR=Sam1234Tester"
+sec none "AUTH_TIMEOUT=300000ms"
+sec none "SSH_KEY_PATH=~/.ssh/id_ed25519"
+sec none "TOKEN_URL=https://auth.example.com/oauth/token"
+sec none "API_VERSION=2.14.3"
+sec none "Auth: GitHubOAuth2App"
+sec none "Basic auth is used for the admin pages"
+sec none "the password is in 1Password"
+sec none "password: changeme"
+sec none "the token is required for the deploy step"
+sec none "- Bearer tokens expire after 1h. Why: policy. (Sam, 2026-12-07)"
+sec none "Primary key: id"
+sec none "COMPASS_VERSION=1.2.3a"
+sec none "the monkey ate 12345678abcdefgh12345678"
+sec none '- Never edit `gen/` by hand. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=gen-ro watch=edit:gen/** -->'
+big=""; for i in $(seq 1 600); do big="${big}line $i: the auth token refresh failed at step $i
+"; done
+check_eq "secret: the last line of a large text is read" "a secret value (DB_PASS)" "$(secret_find "${big}DB_PASS=Tr0ub""4dor&3" && echo "$REPLY")"
+shopt -s nocasematch; secret_find "Password=Hunter22!" >/dev/null; shopt -q nocasematch && ok || bad "secret: keeps the caller's nocasematch"; shopt -u nocasematch
 
 echo "Rules (lib/rules.sh)"
 . "$sol/lib/rules.sh"
@@ -451,10 +493,39 @@ check_eq "secret gate: removing a secret is fine" "" "$out"
 out=$(tp Write file_path "$p2/src/config.ts" content "const t = '$gh_tok';" | h2 PreToolUse --big)
 check_eq "secret gate: only instruction files" "" "$out"
 printf 'DB_PASSWORD=s3cretValue9\nNODE_ENV=development\n' > "$p2/.env"
-out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string "- The db password is s3cretValue9. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=db -->" | h2 PreToolUse --big)
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string "- Staging connects with s3cretValue9. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=db -->" | h2 PreToolUse --big)
 check_has "secret gate: a value from .env" "the value of DB_PASSWORD from .env" "$out"
 out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string "- Run in development mode. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=dev -->" | h2 PreToolUse --big)
 check_eq "secret gate: a plain .env value is fine" "" "$out"
+printf 'DB_PASS=hunt''er2\n' > "$p2/.env"
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string "- Staging uses hunt""er2. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=db -->" | h2 PreToolUse --big)
+check_has "secret gate: a short .env password counts" "the value of DB_PASS from .env" "$out"
+rm -f "$p2/.env"
+out=$(tp Edit file_path "$p2/CLAUDE.md" old_string x new_string "- The staging token is $hx. Why: x. (Sam Tester, 2026-12-07) <!-- nsit id=tok -->" | h2 PreToolUse --big)
+check_has "secret gate: a hex token after \"is\"" '"permissionDecision":"deny"' "$out"
+# Shell commands that write into an instruction file go through the gate too.
+gate() { out=$(tp "${3:-Bash}" command "$2" | h2 PreToolUse); case $out in *'"permissionDecision":"deny"'*) got=deny ;; *) got=pass ;; esac; check_eq "secret gate, shell: $2" "$1" "$got"; }
+gate deny "echo '- The staging token is $hx' >> CLAUDE.md"
+gate deny "printf 'DB_PASS=Tr0ub""4dor&3\n' >> src/db/CLAUDE.md"
+gate deny "cat > CLAUDE.md <<'EOF'
+# Shop
+- Deploy with Authorization: Bearer $hx
+EOF"
+gate deny "echo 'password=hunt""er2' | tee -a CLAUDE.local.md"
+gate deny "sed -i 's/TOKEN_HERE/$gh_tok/' CLAUDE.md"
+gate deny "sed -i.bak -e 's/x/$gh_tok/' .claude/rules/nsit-deploy.md"
+gate deny "echo 'release token: $hx' >> .nsit/tasks.md"
+gate deny "perl -pi -e 's/x/$gh_tok/' AGENTS.md"
+gate deny "Add-Content -Path CLAUDE.md -Value 'the token is $hx'" PowerShell
+gate pass "echo '- Run the tests with TZ=UTC. Why: dates.' >> CLAUDE.md"
+gate pass "echo 'the token is $hx' > notes.txt"
+gate pass "grep -n token CLAUDE.md"
+gate pass "curl -H 'Authorization: Bearer $hx' https://api.example.com > out.json"
+out=$(tp Bash command "echo 'the token is $hx' >> CLAUDE.md" | h2 PreToolUse)
+check_has "secret gate, shell: says to use Edit" "Write instruction files with Edit, not the shell" "$out"
+case $out in *"$hx"*) bad "secret gate, shell: the message never repeats the secret" ;; *) ok ;; esac
+printf 'DB_PASSWORD=s3cretValue9\n' > "$p2/.env"
+gate deny "echo '- The db password is s3cretValue9' >> CLAUDE.md"
 rm -f "$p2/.env"
 out=$(pr "the staging token is $gh_tok, remember it" | h2 UserPromptSubmit)
 check_has "secret prompt: warns" "looks like a secret (a GitHub token)" "$out"

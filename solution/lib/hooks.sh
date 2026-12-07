@@ -6,7 +6,8 @@
 #   UserPromptSubmit    nudges when the prompt sounds like a lasting decision (a "cue"); warns
 #                       when it holds a secret; shows the task rules its words match; notes a
 #                       "go ahead anyway" for a watched rule.
-#   PreToolUse          denies a secret written into an instruction file; counts breaks of watch=
+#   PreToolUse          denies a secret written into an instruction file, with Edit/Write or with a
+#                       shell command (a redirect, tee, sed -i); counts breaks of watch=
 #                       rules: warns twice, then denies; denies once the exact form of a command
 #                       that failed before a new setting fixed it.
 #   PostToolUse         after a write to an instruction file: the format of kept lines, empty kept
@@ -118,6 +119,33 @@ is_instruction() {
   esac
   shopt -u nocasematch
   return $r
+}
+
+# bash_writes_instruction CMD: does a shell command write into an instruction file? A redirect
+# into one (`echo … >> CLAUDE.md`, `cat > src/x/CLAUDE.md <<EOF`), or tee, sed -i, perl -i, or
+# PowerShell's Set-Content, Add-Content or Out-File in a command that names one.
+bash_writes_instruction() {
+  local c=$1 rc=1 q="\"'" names re
+  names="CLAUDE\.md|CLAUDE\.local\.md|AGENTS\.md|\.claude/rules/[^[:space:]$q;&|<>]*\.md|\.nsit/tasks\.md|\.claude/nsit/[^[:space:]$q;&|<>]*\.md"
+  shopt -s nocasematch
+  if [[ $c =~ $names ]]; then
+    re=">>?[[:space:]]*[$q]?[^[:space:]$q;&|<>]*($names)"
+    if [[ $c =~ $re ]]; then rc=0
+    else
+      re='(^|[^A-Za-z0-9_-])(tee|sed[[:space:]]+(-[A-Za-z]*i|--in-place)|perl[[:space:]]+-[A-Za-z]*i|set-content|add-content|out-file)([^A-Za-z0-9_-]|$)'
+      [[ $c =~ $re ]] && rc=0
+    fi
+  fi
+  shopt -u nocasematch
+  return $rc
+}
+
+# secret_deny WHERE KIND [MORE]: print the PreToolUse deny for a secret about to be kept in WHERE.
+secret_deny() {
+  nsit_sid
+  state_dir && event secret-denied
+  json_escape "never-say-it-twice: blocked. This would keep a secret in $1 ($2). Instruction files are kept and shared, so a secret never goes in them. Rewrite the line without the value: keep only where it lives, such as the name of the environment variable (\`\$STAGING_TOKEN\`) or \"in .env\". Tell the user to keep the value in a .env file that git ignores.${3:+ $3}"
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$REPLY"
 }
 
 # nsit_rel PATH: REPLY = PATH relative to the project (forward slashes). Fails if it is outside.
@@ -290,11 +318,8 @@ on_PreToolUse() {
         nsit_lib secrets || return 0
         if secret_find "$text" || secret_env_find "$text" "$NSIT_PROJECT"; then
           kind=$REPLY
-          nsit_sid
-          state_dir && event secret-denied
           nsit_rel "$f" || REPLY=$f
-          json_escape "never-say-it-twice: blocked. This would keep a secret in $REPLY ($kind). Instruction files are kept and shared, so a secret never goes in them. Rewrite the line without the value: keep only where it lives, such as the name of the environment variable (\`\$STAGING_TOKEN\`) or \"in .env\". Tell the user to keep the value in a .env file that git ignores."
-          printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$REPLY"
+          secret_deny "$REPLY" "$kind"
         fi
         return 0
       fi
@@ -306,9 +331,17 @@ on_PreToolUse() {
       nsit_sid
       nsit_lib rules && watch_check edit "$rel" ;;
     Bash|PowerShell)
-      [ -f "$NSIT_STATE/watch" ] || [ -f "$NSIT_STATE/fixed" ] || return 0
       json_str command || return 0
       text=$REPLY
+      # The secret gate for a shell command that writes into an instruction file. It checks the
+      # whole command, which holds what it writes (echo, printf, a heredoc, a sed expression).
+      if bash_writes_instruction "$text" && nsit_lib secrets; then
+        if secret_find "$text" || secret_env_find "$text" "$NSIT_PROJECT"; then
+          secret_deny "an instruction file, through a shell command" "$REPLY" "Write instruction files with Edit, not the shell. To remove a secret that is already there, use Edit too."
+          return 0
+        fi
+      fi
+      [ -f "$NSIT_STATE/watch" ] || [ -f "$NSIT_STATE/fixed" ] || return 0
       nsit_sid
       nsit_lib rules || return 0
       # The exact form that failed, before a new setting fixed it: denied once.
