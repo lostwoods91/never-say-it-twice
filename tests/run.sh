@@ -509,6 +509,17 @@ for c in "rm -rf node_modules && cat gen/api.ts" "grep -rn Usr gen/ | tee /tmp/o
   check_eq "watch: no break, nothing written under gen/: $c" "" "$out"
 done
 check_eq "strikes: those add none" "2" "$(strikes_of gen-ro)"
+# An instruction file under the watched folder, changed or deleted with the shell (an ended
+# rule's CLAUDE.md removed with rm): never a break, as with Edit. At 2 breaks, one would deny.
+printf '# Gen\n' > "$p2/gen/CLAUDE.md"
+for c in "rm gen/CLAUDE.md" "sed -i '/x/d' gen/CLAUDE.md" "echo '- x' >> gen/CLAUDE.md" "mv gen/CLAUDE.md gen/AGENTS.md"; do
+  out=$(tp Bash command "$c" | h2 PreToolUse)
+  check_eq "watch: an instruction file under gen/ through the shell is no break: $c" "" "$out"
+done
+out=$(tp Edit file_path "$p2/gen/CLAUDE.md" old_string Gen new_string Generated | h2 PreToolUse --big)
+check_eq "watch: nor with Edit" "" "$out"
+check_eq "strikes: instruction files add none" "2" "$(strikes_of gen-ro)"
+rm -f "$p2/gen/CLAUDE.md"
 out=$(tp Bash command "cp src/app.ts gen/" | h2 PreToolUse)
 check_has "watch: cp into gen/ is a break" '"permissionDecision":"deny"' "$out"
 out=$(tp Edit file_path "$p2/gen/api.ts" old_string 1 new_string 2 | sed 's/"s-2"/"s-3"/' | h2 PreToolUse --big)

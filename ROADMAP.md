@@ -285,6 +285,7 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
      - the shell secret gate checks any command that names an instruction file, whatever its verb (`cp`, `python -c`, `node -e`, a Windows path with backslashes), and no longer only redirects, `tee`, `sed -i` and `perl -i`;
      - cost: about 15 ms in Git Bash for a 230-character command checked against three watches, nothing when there is no watch;
      - 65 more fixture tests, 592 in all. Every case from the report, the ones that must break and the ones that must not, is in `tests/fixtures/watch-bash.tsv` and `tests/fixtures/watch-passes.tsv`; the secret ones stay inline in `tests/run.sh`, since tokens are built at run time. Run against the old code, 35 of them fail.
+     - Fix from the demo dry run, 8 Dec. After the merge, Claude deleted the ended rule's `src/checkout/CLAUDE.md` with `rm` in Bash, and that counted as break 1 of the checkout rule. Edit already left instruction files alone; the shell now does too. `watch_path` skips `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/rules/*.md` and `.nsit/tasks.md`, whatever the verb (`rm`, `mv`, `sed -i`, a redirect, `git rm`). A code file in the same command still counts. 12 more fixture tests, 683 in all; 12 of them fail on the old code.
   5. [ ] Flag the instruction line whose command just failed as possibly stale.
   6. [ ] `proc` checks, e.g. warn before a command-line build while the Unreal Editor is running.
   7. [ ] A usage log from InstructionsLoaded, to retire rules that never matter.

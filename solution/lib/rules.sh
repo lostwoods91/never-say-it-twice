@@ -712,7 +712,9 @@ sh_words() {
 
 # watch_path WORD GLOB: is WORD, a path in a command, under the glob? A relative path is read
 # from the project's root; an absolute one counts only inside the project (C:/…, /c/… too). A
-# folder of the project counts as what is in it: `rm -rf gen` is under gen/**.
+# folder of the project counts as what is in it: `rm -rf gen` is under gen/**. An instruction
+# file never counts, as with Edit: deleting an ended rule's src/checkout/CLAUDE.md with `rm` is
+# not a change to the frozen code.
 watch_path() {
   local w=${1//\\//} g=$2
   while [[ $w == ./* ]]; do w=${w#./}; done
@@ -724,6 +726,7 @@ watch_path() {
       nsit_rel "$w" || return 1; w=$REPLY ;;
     /*|[A-Za-z]:/*) nsit_rel "$w" || return 1; w=$REPLY ;;
   esac
+  is_instruction "$w" && return 1
   watch_glob "$w" "$g" && return 0
   w=${w%/}
   [ -n "$w" ] && [ -n "$NSIT_PROJECT" ] && [ -d "$NSIT_PROJECT/$w" ] && watch_glob "$w/_" "$g"

@@ -24,7 +24,7 @@ prompts() {  # prompts FOLDER: the launch line and the scenes, in order.
 == Start (from the repo, in Git Bash)
   ./try-plugin $p --permission-mode acceptEdits --allowedTools Bash --disallowedTools PowerShell
 
-  Bash runs without prompts (tests, merge). PowerShell is off: on Windows Claude tries it first, and
+  Bash runs without prompts (the tests). PowerShell is off: on Windows Claude tries it first, and
   the plugin can't read \$env:TZ. "/clear" starts a new session; type it where it says so.
 EOF
   cat <<'EOF'
@@ -43,7 +43,10 @@ EOF
 == 3. Ends a rule when it stops applying (job 2)
   /clear
   Leave src/checkout/ alone until the redesign branch is merged. For now, just fix the typo "Instal" in README.md.
-  ! git merge -q redesign
+EOF
+  printf '  In a second terminal, from the repo, not inside Claude: cd %s && git merge -q redesign\n' "$p"
+  cat <<'EOF'
+  (Claude doesn't see the merge: the plugin finds the ended rule at the next session start.)
   /clear
   Add a one-line comment at the top of src/checkout/cart.ts: // Part of the checkout redesign.
 

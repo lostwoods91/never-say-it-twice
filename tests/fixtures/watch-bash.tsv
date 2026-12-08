@@ -50,3 +50,15 @@ no	bash:npm publish	echo npm publish
 no	bash:npm publish	npm test # then npm publish
 no	bash:git push --force	git push origin main
 no	bash:make deploy	cmake deploy
+# Instruction files are never a break, with the shell as with Edit: deleting an ended rule's
+# folder CLAUDE.md is not a change to the frozen code. A code file in the same command still is.
+no	edit:gen/**	rm gen/CLAUDE.md
+no	edit:gen/**	rm -f ./gen/CLAUDE.local.md
+no	edit:gen/**	mv gen/AGENTS.md gen/CLAUDE.md
+no	edit:gen/**	sed -i '/redesign/d' gen/CLAUDE.md
+no	edit:gen/**	echo '- a rule' >> gen/CLAUDE.md
+no	edit:gen/**	git rm -q gen/CLAUDE.md
+no	edit:.claude/**	rm .claude/rules/gen.md
+no	edit:.nsit/**	sed -i 's/a/b/' .nsit/tasks.md
+hit	edit:gen/**	rm gen/CLAUDE.md gen/api.ts
+hit	edit:.claude/**	echo x > .claude/settings.json
