@@ -7,14 +7,12 @@
 #   nsit version                                         on Claude's PATH through the plugin's bin/
 #
 # Runs on bash 3.2 (macOS), Linux and Git Bash on Windows, with no jq, node or python.
-# Fails open: any internal problem ends with exit 0, so the plugin never blocks by accident.
-# Only an intended block exits 2.
+# Fails open: it always ends with exit 0, so the plugin never blocks by accident.
+# An intended block is a JSON deny on stdout. Payloads are read in memory and never saved.
 #
 # What each hook does is in lib/hooks.sh (on_<Event>).
-# Until hand-in, two test aids remain: NSIT_DEBUG_LOG=<folder> keeps a copy of every payload,
-# and NSIT_SPIKE=1 answers the phase 0 spike's magic words instead (lib/spike.sh).
 
-NSIT_VERSION="0.3.0-phase2"
+NSIT_VERSION="1.0.0"
 
 # Bytes, not characters: the same regex and awk behaviour on every platform and locale.
 export LC_ALL=C
@@ -32,23 +30,9 @@ fi
 # shellcheck source=../lib/hooks.sh
 . "$NSIT_ROOT/lib/hooks.sh" 2>/dev/null || exit 0
 
-# debug_log EVENT: keep a copy of the raw payload, only when NSIT_DEBUG_LOG is set.
-# Off by default, because payloads can hold anything Claude saw. Never point it inside a project.
-debug_log() {
-  [ -n "${NSIT_DEBUG_LOG:-}" ] && [ -d "$NSIT_DEBUG_LOG" ] || return 0
-  printf '%s' "$NSIT_JSON" > "$NSIT_DEBUG_LOG/$(date +%s)-$$-$RANDOM-$1.json" 2>/dev/null
-  return 0
-}
-
 hook() {
   local event=$1
   if [ "${2:-}" = --big ]; then json_read big; else json_read; fi
-  debug_log "$event"
-  if [ "${NSIT_SPIKE:-}" = 1 ]; then
-    # shellcheck source=../lib/spike.sh
-    . "$NSIT_ROOT/lib/spike.sh" 2>/dev/null && spike_hook "$event"
-    return $?
-  fi
   case $event in
     SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|PostToolUseFailure|Stop|InstructionsLoaded) "on_$event" ;;
   esac
@@ -64,5 +48,4 @@ main() {
 }
 
 main "$@"
-[ $? -eq 2 ] && exit 2
 exit 0

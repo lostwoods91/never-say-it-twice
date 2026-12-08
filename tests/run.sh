@@ -120,14 +120,23 @@ out=$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_inpu
 check_eq "plain hook: exit 0" "0" "$rc"; check_eq "plain hook: no output" "" "$out"
 out=$(printf '' | nsit hook Stop 2>&1); rc=$?
 check_eq "empty stdin: exit 0" "0" "$rc"
-err=$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo spike-deny"}}' | NSIT_SPIKE=1 nsit hook PreToolUse 2>&1 >/dev/null); rc=$?
-check_eq "spike deny: exit 2" "2" "$rc"; check_has "spike deny: reason on stderr" "KIWI-9" "$err"
-err=$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo spike-deny"}}' | NSIT_SPIKE=1 nsit hook PreToolUse --big 2>&1 >/dev/null); rc=$?
-check_eq "spike deny with --big read: exit 2" "2" "$rc"
 NSIT_JSON=$(cat "$fx/pre-write.json"); json_read big < "$fx/pre-write.json"; big=$NSIT_JSON
 json_read < "$fx/pre-write.json"; check_eq "read builtin and read big give the same payload" "$big" "$NSIT_JSON"
-out=$(printf '%s' '{"hook_event_name":"UserPromptSubmit","prompt":"say \"spike-ctx\" please"}' | NSIT_SPIKE=1 nsit hook UserPromptSubmit)
-check_eq "spike context JSON" '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Spike context word: PINEAPPLE-42."}}' "$out"
+# A real block, through both readers: a JSON deny on stdout, exit 0, nothing on stderr.
+dp=$(mktemp -d 2>/dev/null || mktemp -d -t nsitd); git -C "$dp" init -q
+dtok="gh""p_abcdEFGH1234ijklMNOPabcdEFGH1234ijkl"   # built at run time, so no token sits in the file
+for rd in "" --big; do
+  out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"%s/CLAUDE.md","content":"The token is %s"}}' "$dp" "$dtok" |
+    env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$dp" "$BASH" "$sol/bin/nsit" hook PreToolUse $rd 2>"$dp/err"); rc=$?
+  check_eq "real block${rd:+ ($rd)}: exit 0" "0" "$rc"
+  check_has "real block${rd:+ ($rd)}: JSON deny" '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"' "$out"
+  check_eq "real block${rd:+ ($rd)}: nothing on stderr" "" "$(cat "$dp/err")"
+done
+# A real note: JSON context on stdout.
+out=$(printf '{"hook_event_name":"UserPromptSubmit","session_id":"s-d","prompt":"from now on run the tests with TZ=UTC"}' |
+  env -u CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR="$dp" "$BASH" "$sol/bin/nsit" hook UserPromptSubmit)
+check_has "real note: JSON context" '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"' "$out"
+rm -rf "$dp"
 tmp=$(mktemp -d 2>/dev/null || mktemp -d -t nsit)
 mkdir -p "$tmp/bin" && cp "$sol/bin/nsit" "$tmp/bin/nsit"
 out=$(printf '{}' | env -u CLAUDE_PLUGIN_ROOT "$BASH" "$tmp/bin/nsit" hook PreToolUse 2>&1); rc=$?

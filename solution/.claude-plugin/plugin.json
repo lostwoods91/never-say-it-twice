@@ -1,5 +1,6 @@
 {
   "name": "never-say-it-twice",
-  "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "version": "1.0.0",
+  "author": { "name": "lostwoods91" },
+  "description": "Project memory for Claude Code. Keeps decisions in CLAUDE.md with why, who and when, ends rules when they stop applying, learns from failed commands, and blocks secrets written into instruction files and a rule broken for the third time. Bash only, no network calls."
 }

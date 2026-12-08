@@ -1,8 +1,10 @@
 # never-say-it-twice
 
-A Claude Code plugin that gives Claude a project memory. It keeps what was agreed and why, ends rules when they stop applying, brings a rule up only where it belongs, learns from failures, keeps the instructions short and clean, and blocks a rule that keeps getting broken.
+[![The video](https://img.youtube.com/vi/anCbFxt6VTE/hqdefault.jpg)](https://youtu.be/anCbFxt6VTE)
 
-> **Status: work in progress.** This README grows phase by phase; [ROADMAP.md](ROADMAP.md) has the design and the plan.
+**Video:** https://youtu.be/anCbFxt6VTE
+
+A Claude Code plugin that gives Claude a project memory. It keeps what was agreed and why, ends rules when they stop applying, brings a rule up only where it belongs, learns from failures, keeps the instructions short and clean, and blocks a rule that keeps getting broken.
 
 ## Install
 
@@ -141,5 +143,3 @@ Possible extensions, roughly in order of value:
 - `bash tests/time-hooks.sh [project]` times the hooks on this machine. Given a project folder, it also times `git ls-files` there.
 - `bash tests/capture/run-capture.sh` measures capture with a real, signed-in Claude in throwaway projects: how often a decision is kept, where, and in the right format; how often the nudge and the backstop fire when there is nothing to keep; and whether a second session follows the first one's decision. It runs about 40 short sessions on your usage (`RUNS`, `ONLY` and `JOBS` make it smaller or faster). `MODEL` picks the model, for example `MODEL=haiku RUNS=2 bash tests/capture/run-capture.sh capture` for a short run on a smaller model; the report names the model it used.
 - `bash tests/e2e/run-scenarios.sh` plays the six scenarios, S4b (S4 with no stale line, so only the pairing can bring the lesson) and a secret, across sessions, with a real, signed-in Claude in throwaway projects. Each check ends with yes, NO, or `--` when an earlier step didn't happen and there is nothing to check. If Claude stops answering (a usage limit, no sign-in), the later sessions are skipped and the summary says which scenarios to run again. It runs about 16 short sessions on your usage.
-- `bash tests/spike/run-spike.sh` checks the hook plumbing with a real, signed-in Claude in a throwaway project. It runs two short sessions on your usage.
-- `NSIT_DEBUG_LOG=<folder>` makes the hooks save every raw payload into that folder. Payloads can hold anything Claude saw, so use it only in throwaway projects and delete the folder afterwards.

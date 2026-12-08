@@ -1,11 +1,12 @@
 {
   "name": "never-say-it-twice",
   "owner": { "name": "lostwoods91" },
+  "metadata": { "description": "The never-say-it-twice plugin: a project memory for Claude Code." },
   "plugins": [
     {
       "name": "never-say-it-twice",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "Project memory for Claude Code. Keeps decisions in CLAUDE.md with why, who and when, ends rules when they stop applying, learns from failed commands, and blocks secrets written into instruction files and a rule broken for the third time. Bash only, no network calls."
     }
   ]
 }

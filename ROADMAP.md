@@ -93,7 +93,7 @@ Every reply in the conversation that builds the plugin gets its own new entry in
 - the payload logs are deleted;
 - the README install section is drafted.
 
-**0a: hook plumbing.** A minimal plugin logs every hook payload, tested in a throwaway project. Answers are in "Spike answers" below. The Claude runs came from `bash tests/spike/run-spike.sh`, run from a shell where `claude` is signed in.
+**0a: hook plumbing.** A minimal plugin logs every hook payload, tested in a throwaway project. Answers are in "Spike answers" below. The Claude runs came from `bash tests/spike/run-spike.sh`, run from a shell where `claude` is signed in. The spike was removed at hand-in (phase 4).
 - [x] Does a PreToolUse deny (exit 2 plus stderr) reach Claude, and what does Claude see? (Yes, both exit 2 and the JSON deny.)
 - [x] Does `additionalContext` from UserPromptSubmit and from PreToolUse reach Claude? (Yes, and from PostToolUse and PostToolUseFailure too.)
 - [x] Does PostToolUseFailure fire when a Bash command exits non-zero? What is in `error`? (Yes. The report cut the payload off before the value of `error`. Hooks never store it anyway, only the head of the command.)
@@ -302,14 +302,14 @@ The runs that need a real Claude are in `tests/capture/run-capture.sh`, run from
 - `.worklog/` has been read through;
 - everything is committed (after asking) and pushed to main before the deadline.
 
-- [ ] Remove the phase 0 spike and the payload dump, so the plugin can never write raw payloads to disk (they can hold secrets):
+- [x] Remove the phase 0 spike and the payload dump, so the plugin can never write raw payloads to disk (they can hold secrets):
   - `solution/lib/spike.sh`, and the `NSIT_SPIKE` and `NSIT_DEBUG_LOG` code in `solution/bin/nsit`;
   - `tests/spike/`, and the spike checks in `tests/run.sh`, replaced by checks on the real hooks;
   - their two lines in the README.
-- [ ] Re-record or trim the video.
+- [x] Re-record or trim the video. It is up: https://youtu.be/anCbFxt6VTE, linked at the top of the README.
 - [ ] Final README: what it does, how to install it, what it writes and where, and that it makes no network calls.
-- [ ] Rewrite the plugin's description in `.claude-plugin/marketplace.json` and `solution/.claude-plugin/plugin.json`. Both still have the starter kit's "My entry for the Never say it twice challenge.", which `/plugin install` shows.
-- [ ] `./check` passes.
+- [x] Rewrite the plugin's description in `.claude-plugin/marketplace.json` and `solution/.claude-plugin/plugin.json`. They replace the starter kit's "My entry for the Never say it twice challenge.", which `/plugin install` shows.
+- [x] `./check` passes.
 - [ ] Work log read through.
 - [ ] Pushed.
 
