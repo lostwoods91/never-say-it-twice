@@ -956,14 +956,89 @@ cmd_head() {
 }
 
 # cmd_hash TEXT: REPLY = a number for TEXT, to tell two forms of a command apart without keeping
-# the command. Bash arithmetic only.
+# the command. Bash arithmetic only. A viewer piped at the end (`| tail -20`) and `2>&1` don't
+# make another form: `npm test 2>&1 | tail -60` failing, then `npm test` working, is a retry.
 cmd_hash() {
   local s=${1:0:2000} h=5381 i c
+  pipe_view "$s" && s=$REPLY
+  s=${s//[[:blank:]]2>&1/}; s=${s//[[:blank:]]\*>&1/}
   for ((i = 0; i < ${#s}; i++)); do
     printf -v c '%d' "'${s:i:1}"
     h=$(( (h * 33 + c) & 2147483647 ))
   done
   REPLY=$h
+}
+
+# pipe_view CMD: is CMD's last part a command piped only into programs that show or cut its
+# output (`npm test 2>&1 | tail -20`, `| Select-Object -Last 60`, `| grep FAIL`)? The call's exit
+# status is then the viewer's, so only the output can tell whether the command worked. Parts
+# before it may be joined by && only (they worked, or the call would have failed). Quotes are
+# respected (`grep -E "a|b"`). REPLY = that command without the pipe and `2>&1`, after the `cd`
+# and `export` parts before it. NSIT_VIEW_ALL=1 when every viewer shows the output or its start
+# or end (tail, head, cat, tee, Select-Object, Out-String): no sign of a failure in it then means
+# the command worked. Empty when one filters it (grep, Select-String, findstr): it can only show
+# a failure.
+pipe_view() {
+  local c=${1:0:2000} i n ch q="" buf="" pre="" w k
+  local -a st
+  NSIT_VIEW_ALL=""
+  case $c in *'|'*) ;; *) return 1 ;; esac
+  case $c in *';'*|*'||'*|*$'\n'*|*'$('*) return 1 ;; esac
+  n=${#c}
+  for ((i = 0; i < n; i++)); do
+    ch=${c:i:1}
+    if [ -n "$q" ]; then
+      buf=$buf$ch
+      if [ "$ch" = '\' ] && [ "$q" = '"' ]; then i=$((i + 1)); buf=$buf${c:i:1}
+      elif [ "$ch" = "$q" ]; then q=""
+      fi
+      continue
+    fi
+    case $ch in
+      \"|\') q=$ch; buf=$buf$ch ;;
+      '|') st[${#st[@]}]=$buf; buf="" ;;
+      '&')
+        if [ "${c:i+1:1}" = '&' ]; then
+          [ ${#st[@]} -eq 0 ] || return 1   # a pipe before &&: not in the last part
+          buf=${buf#"${buf%%[![:space:]]*}"}; buf=${buf%"${buf##*[![:space:]]}"}
+          case $buf in cd|cd[[:space:]]*|export[[:space:]]*=*|'$env:'*=*) pre="$pre$buf && " ;; esac
+          buf=""; i=$((i + 1))
+        else buf=$buf$ch
+        fi ;;
+      *) buf=$buf$ch ;;
+    esac
+  done
+  [ -z "$q" ] || return 1
+  st[${#st[@]}]=$buf
+  [ ${#st[@]} -ge 2 ] || return 1
+  NSIT_VIEW_ALL=1
+  shopt -s nocasematch
+  for ((k = 1; k < ${#st[@]}; k++)); do
+    w=${st[k]#"${st[k]%%[![:space:]]*}"}; w=${w%%[[:space:]]*}; w=${w##*/}
+    case $w in
+      tail|head|cat|tee|less|more|select-object|select|out-string|out-host|out-default|tee-object) ;;
+      grep|egrep|fgrep|rg|select-string|sls|findstr) NSIT_VIEW_ALL="" ;;
+      *) shopt -u nocasematch; NSIT_VIEW_ALL=""; return 1 ;;
+    esac
+  done
+  shopt -u nocasematch
+  c=${st[0]//[[:blank:]]2>&1/}; c=${c//[[:blank:]]\*>&1/}
+  c=${c#"${c%%[![:space:]]*}"}; c=${c%"${c##*[![:space:]]}"}
+  [ -n "$c" ] || return 1
+  REPLY=$pre$c
+}
+
+# out_failed TEXT: does a command's output show that it failed? Only clear signs: at the start of
+# a line `FAIL`, `FAILED`, `--- FAIL`, `npm ERR!`, `npm error`, `make: ***`, a Python traceback;
+# anywhere `ELIFECYCLE`, `2 failed`, `1 failing`, `exit code 1`, `command not found`. Only the
+# last 32 KB is read, in memory. When unsure: no.
+out_failed() {
+  local s=$1 nl=$'\n' re1 re2
+  [ ${#s} -gt 32768 ] && s=${s:${#s}-32768}
+  s=$nl$s
+  re1="$nl[[:blank:]]*((FAIL|FAILED|FAILURE)([[:blank:]:!.]|$nl|\$)|--- FAIL|npm ERR!|npm error |error Command failed|Traceback \\(most recent call last\\)|make(\\[[0-9]+\\])?: \\*\\*\\*)"
+  re2='ELIFECYCLE|ERR_PNPM_|test result: FAILED|(^|[^0-9.])[1-9][0-9]* (failed|failing)([^[:alpha:]]|$)|[Ee]xit(ed with)? (code|status):? [1-9]|non-zero exit|command not found|is not recognized as'
+  [[ $s =~ $re1 ]] || [[ $s =~ $re2 ]]
 }
 
 # fail_record CMD: a Bash command failed; keep its head, the hash of its form and the names of
@@ -991,7 +1066,8 @@ fail_record() {
 #   - or another command that sets a variable the last failure didn't (`npm run test:unit`
 #     failed, then `TZ=UTC sh run-tests.sh` worked).
 # A piped command (`npm test | tail`) is skipped: its exit status is the last program's, so
-# it doesn't show that the command worked. The nudge is added with say; the caller prints it.
+# it doesn't show that the command worked (on_PostToolUse reads a viewer's output instead, and
+# passes the command without the pipe). The nudge is added with say; the caller prints it.
 fail_pair() {
   local f=$NSIT_STATE/$NSIT_SID.fail head hash env l keep="" found="" last="" rest lenv new="" n
   [ -f "$f" ] || return 0

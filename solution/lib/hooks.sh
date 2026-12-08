@@ -383,7 +383,7 @@ on_PostToolUse() {
       # A form denied once, run again, worked: that failure was flaky.
       [ -f "$NSIT_STATE/fixed" ] && nsit_lib rules && fixed_after "$cmd" ok
       if [ ! -f "$NSIT_STATE/$NSIT_SID.fail" ]; then
-        case $cmd in *'$?'*|*';'*|*'||'*|*$'\n'*) ;; *) say_out PostToolUse; return 0 ;; esac
+        case $cmd in *'$?'*|*';'*|*'|'*|*$'\n'*) ;; *) say_out PostToolUse; return 0 ;; esac
       fi
       nsit_lib rules || return 0
       case $cmd in *'$?'*)
@@ -393,6 +393,20 @@ on_PostToolUse() {
       esac
       if [ -z "$done" ]; then
         case $cmd in *';'*|*'||'*|*$'\n'*) fail_shape "$cmd" && done=1 ;; esac
+      fi
+      # Piped into a viewer (`npm test 2>&1 | tail -60`): the call worked whatever the command
+      # did, so its output decides. A failure in it is recorded; a viewer that shows the output
+      # whole or its end, with no failure in it, counts as the command working.
+      if [ -z "$done" ] && pipe_view "$cmd"; then
+        local run=$REPLY all=$NSIT_VIEW_ALL out=""
+        done=1
+        if [ ${#NSIT_JSON} -le 131072 ]; then
+          json_str stdout && out=$REPLY
+          json_str stderr && out=$out$'\n'$REPLY
+        fi
+        if out_failed "$out"; then fail_record "$run"
+        elif [ -n "$all" ] && [[ $out == *[![:space:]]* ]]; then fail_pair "$run"
+        fi
       fi
       [ -n "$done" ] || fail_pair "$cmd"
       say_out PostToolUse

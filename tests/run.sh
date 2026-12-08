@@ -725,7 +725,7 @@ out=$(tpo 'TZ=UTC npm test 2>&1 | tail -3; echo "exit=$?"' "ok
 exit=0" | h2 PostToolUse --big)
 check_eq "markers: a piped part shows nothing about the command: no nudge" "" "$out"
 out=$(tp Bash command "TZ=UTC npm test 2>&1 | tail -5" | h2 PostToolUse --big)
-check_eq "failure: a piped command that works is no fix either" "" "$out"
+check_eq "failure: a piped command with no output shown is no fix either" "" "$out"
 check_has "failure: and the failure is still there" "npm test" "$(cat "$st2/s-2.fail" 2>/dev/null)"
 rm -f "$st2/s-2.fail"
 out=$(tpo 'test $? -eq 0 && echo fine' "fine" | h2 PostToolUse --big)
@@ -760,6 +760,60 @@ tp Bash command "npm run e2e" | sed 's/"tool_input"/"error":"Exit code 1","tool_
 out=$(tpo 'cat run-tests.sh; CI=1 npm run e2e' "ok" | h2 PostToolUse --big)
 check_has "shape: a failure kept from an earlier call pairs firmly" 'npm run e2e` failed earlier in this session' "$out"
 case $(cat "$st2/s-2.shape" 2>/dev/null) in *UTC*|*'---'*) bad "shape: the session file holds only command heads" ;; *) ok ;; esac
+# S4 through a viewer: `npm test 2>&1 | tail -60` exits 0 whatever npm did, so its output decides.
+# The e2e runs (S4, S4b) ran the tests exactly like this, and the plugin saw no failure.
+rm -f "$st2/s-2.fail" "$st2/s-2.flaky" "$st2/s-2.shape" "$st2/fixed"; n=$(events_of fail)
+out=$(tpo 'cd "C:/x/proj" && ls -a && cat package.json && npm run test:unit 2>&1 | tail -60' "> test:unit
+> sh run-tests.sh
+
+FAIL src/parser/date.test.ts: expected 2026-01-01T00:00:00Z, got 2025-12-31T23:00:00 (local time zone)
+env: DATABASE_URL=postgres://admin:hunter2${at}db.internal:5432/shop" | h2 PostToolUse --big)
+check_eq "viewer: a failure seen through tail says nothing yet" "" "$out"
+check_eq "viewer: and is counted as a failure" "$((n + 1))" "$(events_of fail)"
+check_eq "viewer: kept under the piped command's head" "npm run test:unit" "$(cut -f1 "$st2/s-2.fail" 2>/dev/null)"
+case $(cat "$st2"/* 2>/dev/null) in *hunter2*|*x/proj*) bad "viewer: no output and no path reaches the state" ;; *) ok ;; esac
+out=$(tpo 'cd "C:/x/proj" && TZ=UTC npm run test:unit 2>&1 | tail -3' "> sh run-tests.sh
+
+PASS 3 tests" | h2 PostToolUse --big)
+check_has "viewer: the fix seen through tail pairs with it" '`npm run test:unit` failed earlier in this session, and it worked with TZ set' "$out"
+check_has "viewer: a new setting asks firmly" 'Keep this lesson now' "$out"
+check_has "viewer: the failed form is kept to deny" "npm run test:unit	" "$(cat "$st2/fixed" 2>/dev/null)"
+out=$(tp Bash command 'cd "C:/x/proj" && npm run test:unit 2>&1 | head -40' | sed 's/"s-2"/"s-9"/' | h2 PreToolUse)
+check_has "viewer: the failed form behind another viewer is denied in a later session" '"permissionDecision":"deny"' "$out"
+rm -f "$st2/s-2.fail" "$st2/fixed"
+tpo 'npm run test:unit 2>&1 | Select-Object -Last 60' "FAIL src/parser/date.test.ts" | sed 's/"Bash"/"PowerShell"/' | h2 PostToolUse --big >/dev/null
+check_eq "viewer: Select-Object is a viewer (PowerShell)" "npm run test:unit" "$(cut -f1 "$st2/s-2.fail" 2>/dev/null)"
+out=$(tpo 'npm run test:unit 2>&1 | tail -5' "PASS 3 tests" | h2 PostToolUse --big)
+check_eq "viewer: the same command working behind another viewer is a retry: no lesson" "" "$out"
+check_eq "viewer: and it is flaky" "npm run test:unit" "$(cat "$st2/s-2.flaky" 2>/dev/null)"
+rm -f "$st2/s-2.fail" "$st2/s-2.flaky"
+tpo 'npm test 2>&1 | grep -E "FAIL|PASS"' "FAIL a.test.js" | h2 PostToolUse --big >/dev/null
+check_eq "viewer: grep shows a failure (a quoted | is no pipe)" "npm test" "$(cut -f1 "$st2/s-2.fail" 2>/dev/null)"
+out=$(tpo 'TZ=UTC npm test 2>&1 | grep -E "FAIL|PASS"' "PASS a.test.js" | h2 PostToolUse --big)
+check_eq "viewer: a filter with no failure in it shows no fix" "" "$out"
+out=$(tpo 'TZ=UTC npm test | sort' "ok" | h2 PostToolUse --big)
+check_eq "viewer: sort is not a viewer: no fix" "" "$out"
+out=$(tpo 'TZ=UTC npm test | tail -3' "" | h2 PostToolUse --big)
+check_eq "viewer: no output, no fix" "" "$out"
+check_eq "viewer: and the failure is still there" "npm test" "$(cut -f1 "$st2/s-2.fail" 2>/dev/null)"
+rm -f "$st2/s-2.fail"; n=$(events_of fail)
+tpo 'npm test | tail -5' "PASS 3 tests, 0 failed
+  echo \"FAIL x\"
+no failing tests" | h2 PostToolUse --big >/dev/null
+check_eq "viewer: 0 failed, an indented FAIL in code, 'no failing' are no failure" "$n" "$(events_of fail)"
+yes_no() { if "$@"; then echo yes; else echo no; fi; }
+check_eq "out_failed: jest summary" yes "$(yes_no out_failed "Tests:       1 failed, 2 passed, 3 total")"
+check_eq "out_failed: go test" yes "$(yes_no out_failed $'ok\n--- FAIL: TestParse (0.00s)')"
+check_eq "out_failed: make" yes "$(yes_no out_failed "make: *** [Makefile:3: test] Error 2")"
+check_eq "out_failed: npm error" yes "$(yes_no out_failed $'x\nnpm error code 1')"
+check_eq "out_failed: pytest FAILED line" yes "$(yes_no out_failed $'FAILED tests/test_a.py::test_x - assert 1 == 2')"
+check_eq "out_failed: a word in a sentence is not a failure" no "$(yes_no out_failed "the build did not FAIL, all good")"
+pipe_view 'cd x && export TZ=UTC && ls && npm test 2>&1 | tail'
+check_eq "pipe_view: keeps cd and export, drops other parts and 2>&1" 'cd x && export TZ=UTC && npm test' "$REPLY"
+check_eq "pipe_view: a pipe before && is not the last part" no "$(yes_no pipe_view 'npm test | tail && echo done')"
+check_eq "pipe_view: wc is not a viewer" no "$(yes_no pipe_view 'npm test | wc -l')"
+cmd_hash 'npm test 2>&1 | tail -60'; h1=$REPLY; cmd_hash 'npm test'
+check_eq "command form: a viewer and 2>&1 are the same form" "$h1" "$REPLY"
 cmd_head "npm run test:unit; echo x"; check_eq "command head: ends at ;" "npm run test:unit" "$REPLY"
 cmd_head "npm test|tail -3"; check_eq "command head: ends at |" "npm test" "$REPLY"
 

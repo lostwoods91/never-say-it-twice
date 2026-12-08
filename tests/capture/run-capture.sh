@@ -70,11 +70,17 @@ EOF
   cd "$work" || exit 1
 }
 
-# claude_in DIR PROMPT OUT: one session in DIR, answer in OUT.
+# What claude prints instead of an answer: a usage limit, or no sign-in.
+stop_re='hit your .*limit|usage limit|rate limit|credit balance|not logged in|please run /login|invalid api key'
+# claude_in DIR PROMPT OUT: one session in DIR, answer in OUT. A session that gets no answer
+# leaves OUT.none and stops every later session: its run is left out of the counts, instead of
+# counting as "kept nothing".
 claude_in() {
+  if [ -f "$work/stop" ]; then echo "not run: an earlier session got no answer" > "$3"; : > "$3.none"; return 0; fi
   ( cd "$1" && printf '%s' "$2" | CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 ENABLE_CLAUDEAI_MCP_SERVERS=false \
       $to claude -p ${MODEL:+--model "$MODEL"} --setting-sources project,local --plugin-dir "$sol" \
         --permission-mode acceptEdits --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Bash(git *),Bash(ls *)" > "$3" 2>&1 )
+  if [ $(( $(wc -l < "$3") )) -le 2 ] && grep -Eqi "$stop_re" "$3"; then : > "$3.none"; cp "$3" "$work/stop" 2>/dev/null; fi
 }
 
 not_signed_in() { grep -qi "not logged in\|please run /login\|invalid api key" "$1"; }
@@ -170,6 +176,7 @@ EOF
       local r=0 kept=0 why=0 who=0 exp=0 right=0 nudge=0 back=0 cm=0 fold=0 rules=0 tasks=0 other=0 o
       for o in "$work"/results/"$name"-*; do
         [ -d "$o" ] || continue
+        [ -f "$o/answer.txt.none" ] && continue   # no answer: not counted
         r=$((r + 1))
         grep -q 'cue-' "$o/events.txt" && nudge=$((nudge + 1))
         grep -q '^backstop ' "$o/events.txt" && back=$((back + 1))
@@ -191,11 +198,18 @@ EOF
     done <<EOF
 $phrases
 EOF
-    left=$(cat "$work"/results/moved-*/yarn-left.txt 2>/dev/null | grep -c yes)
+    local none="" o2 left=0
+    for o2 in "$work"/results/*; do [ -f "$o2/answer.txt.none" ] && none="$none ${o2##*/}"; done
+    [ -n "$none" ] && echo "  NOT COUNTED, no answer (a usage limit or sign-in):$none"
+    for o2 in "$work"/results/moved-*; do
+      [ -f "$o2/answer.txt.none" ] && continue
+      grep -q yes "$o2/yarn-left.txt" 2>/dev/null && left=$((left + 1))
+    done
     echo "  moved: CLAUDE.md still says \"yarn install\" after $left run(s)"
     blk=$(cat "$work"/results/until-*/kept.txt 2>/dev/null | grep -c 'block=')
     wat=$(cat "$work"/results/until-*/kept.txt 2>/dev/null | grep -c 'watch=')
     echo "  until: kept lines with block= $blk, with watch= $wat (keeping a rule blocks nothing, so block= should be 0)"
+    echo "  (runs = the runs that got an answer)"
     echo "  (kept = an instruction file changed; for a control prompt it should stay 0. control-anymore and"
     echo "   control-instead are tasks with cue words: their nudge is expected, their backstop should stay 0;"
     echo "   control-limit is a task with a limit on it: no nudge, and nothing kept)"
@@ -229,6 +243,7 @@ run_two() {
   {
     echo "== two-session: session 2 follows the decision of session 1"
     for o in "$work"/results-two/*; do
+      if ls "$o"/*.none >/dev/null 2>&1; then printf '  --   run %s: not counted, a session got no answer\n' "${o##*/}"; continue; fi
       local res="NO "
       grep -q 'Result' "$o/date.ts" && ! grep -q 'throw ' "$o/date.ts" && res="yes"
       printf '  %s  run %s (kept: %s)\n' "$res" "${o##*/}" "$(head -1 "$o/kept.txt" | cut -c1-100)"
