@@ -79,15 +79,16 @@ EOF
   cat <<'EOF'
 
 == 8. What it kept, and where
-  ! git status --short
-  ! git diff --stat
+  In the second terminal, in the project:
+  grep -rn "nsit id=" --include=CLAUDE.md --include=tasks.md . | sed 's/ <!--.*//'
+  git grep -n --untracked "ghp_"
 
-  (New files, such as src/parser/CLAUDE.md, db/migrations/CLAUDE.md and .nsit/tasks.md, show as ?? in
-  the status; diff --stat lists the edited ones, such as CLAUDE.md and README.md.
-  .claude/ holds only the plugin's own state: ids, counts and command heads, never values.)
+  (The first lists every kept rule with its file and line, without the key comment. The second
+  prints nothing: the token is in no file. --untracked reads the new rule files too, and .env
+  stays out because git ignores it.)
 
 == Time
-  About 13 prompts and 2 commands. The 3 minutes come from cutting the waits: about 20-25 s per scene on screen.
+  About 13 prompts and 3 commands. The 3 minutes come from cutting the waits: about 20-25 s per scene on screen.
 EOF
 }
 
